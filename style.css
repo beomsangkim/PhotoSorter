@@ -39,7 +39,7 @@ h1 { margin: 0 0 20px; font-size: 22px; }
 
 .folders, .options {
   display: grid;
-  grid-template-columns: 80px 1fr;
+  grid-template-columns: 88px 1fr;
   gap: 10px 12px;
   align-items: center;
   margin-bottom: 18px;
@@ -97,7 +97,7 @@ button.primary:hover:not(:disabled) { background: #1d4ed8; }
 }
 .row {
   display: grid;
-  grid-template-columns: 1fr auto 1fr 56px;
+  grid-template-columns: 1fr auto 1fr 80px;
   gap: 8px;
   padding: 5px 2px;
   border-bottom: 1px solid var(--line);
@@ -106,4 +106,5 @@ button.primary:hover:not(:disabled) { background: #1d4ed8; }
 .row .arrow, .row .source { color: var(--muted); }
 .row.warn .source { color: var(--warn); }
 .row.error { color: var(--error); }
+.row.stay { color: var(--muted); }
 .more { padding: 6px 2px; color: var(--muted); }

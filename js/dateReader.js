@@ -217,16 +217,22 @@ var PS = globalThis.PS || (globalThis.PS = {});
   // ---- 읽는 순서 -------------------------------------------------------
   // match: 이 방법을 쓸 파일인지 (없으면 모든 파일)
   // reliable: 촬영 시각을 직접 읽는 믿을 만한 방법인지 (아니면 미리보기에 주황색 표시)
+  // label: 화면에 보여줄 이름
   const isIsoVideo = (file) => ISO_VIDEO_EXTENSIONS.includes(file.name.split('.').pop().toLowerCase());
   const READERS = [
-    { name: 'EXIF',     reliable: true, match: (file) => mediaKind(file.name) === 'photo', read: readExifDate },
-    { name: '영상정보', reliable: true, match: isIsoVideo, read: readVideoDate },
-    { name: '파일명',   read: async (file) => readFilenameDate(file.name) },
-    { name: '수정일',   read: async (file) => readModifiedDate(file) },
+    { name: 'EXIF',     label: '찍은 날짜',   reliable: true, match: (file) => mediaKind(file.name) === 'photo', read: readExifDate },
+    { name: '영상정보', label: '찍은 날짜',   reliable: true, match: isIsoVideo, read: readVideoDate },
+    { name: '파일명',   label: '파일 이름',   read: async (file) => readFilenameDate(file.name) },
+    { name: '수정일',   label: '수정한 날짜', read: async (file) => readModifiedDate(file) },
   ];
 
   function isReliable(source) {
     return READERS.some((r) => r.name === source && r.reliable);
+  }
+
+  function labelOf(source) {
+    const reader = READERS.find((r) => r.name === source);
+    return reader ? reader.label : '날짜 모름';
   }
 
   // 반환값: { date: {year, month, day} | null, source: 'EXIF' | '영상정보' | '파일명' | '수정일' | null }
@@ -240,7 +246,7 @@ var PS = globalThis.PS || (globalThis.PS = {});
   }
 
   PS.dateReader = {
-    READERS, getPhotoDate, isReliable, mediaKind, makeDate,
+    READERS, getPhotoDate, isReliable, labelOf, mediaKind, makeDate,
     readExifDateFromBytes, readVideoDate, readFilenameDate, readModifiedDate,
   };
 })();

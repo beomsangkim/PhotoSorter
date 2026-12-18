@@ -58,12 +58,19 @@ var PS = globalThis.PS || (globalThis.PS = {});
   }
 
   // mode: 'copy' | 'move'
-  // 반환값: { log, errors }
+  // stay가 true인 항목(이미 맞는 자리에 있는 파일)은 건너뜁니다.
+  // 반환값: { log, errors, stayed }
   async function executePlan(plan, destRoot, mode, onProgress = () => {}) {
     const log = [];
     const errors = [];
+    let stayed = 0;
     for (let i = 0; i < plan.length; i++) {
       const item = plan[i];
+      if (item.stay) {
+        stayed++;
+        onProgress(i + 1, plan.length);
+        continue;
+      }
       try {
         const destDir = await getSubDir(destRoot, item.folders);
         const destName = await uniqueName(destDir, item.name);
@@ -78,7 +85,7 @@ var PS = globalThis.PS || (globalThis.PS = {});
       }
       onProgress(i + 1, plan.length);
     }
-    return { log, errors };
+    return { log, errors, stayed };
   }
 
   // 마지막 작업을 거꾸로 되돌립니다.

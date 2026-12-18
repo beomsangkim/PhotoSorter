@@ -33,18 +33,19 @@ const shotDir = process.argv[2];
 
   await page.goto(html);
   const status = () => page.textContent('#status');
+  const waitStatus = (text) => page.waitForFunction((t) => document.querySelector('#status').textContent.includes(t), text);
 
   await page.click('#pickSrc');
   await page.click('#pickDest');
   await page.click('#preview');
-  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('미리보기 완료'));
+  await waitStatus('이렇게 정리돼요');
   assert.equal(await page.locator('.row').count(), 6);
-  assert.match(await page.textContent('#summary'), /사진 5장.*동영상 1개.*EXIF 3.*영상정보 1.*파일명 1.*수정일 1/);
+  assert.match(await page.textContent('#summary'), /사진 5장.*동영상 1개.*찍은 날짜 4.*파일 이름 1.*수정한 날짜 1/);
   if (shotDir) { await page.waitForTimeout(300); await page.screenshot({ path: path.join(shotDir, 'preview.png'), fullPage: true }); }
 
   await page.click('#run');
-  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('완료!'));
-  assert.match(await status(), /6개 복사/);
+  await waitStatus('복사했어요');
+  assert.equal(await status(), '6개 복사했어요.');
   const files = await page.evaluate(() => globalThis.__fs.dest.listFiles());
   assert.deepEqual(files, [
     '2021년/1월/screenshot.png',
@@ -57,7 +58,7 @@ const shotDir = process.argv[2];
   if (shotDir) await page.screenshot({ path: path.join(shotDir, 'done.png'), fullPage: true });
 
   await page.click('#undo');
-  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('되돌리기 완료'));
+  await waitStatus('되돌렸어요');
   assert.deepEqual(await page.evaluate(() => globalThis.__fs.dest.listFiles()), []);
 
   // 년/월/일로 다시 정리하면 일 폴더까지 만들어진다
@@ -65,7 +66,7 @@ const shotDir = process.argv[2];
   await page.check('input[name="mode"][value="move"]');
   await page.check('input[name="mode"][value="copy"]');
   await page.click('#run');
-  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('완료!'));
+  await waitStatus('복사했어요');
   const dayFiles = await page.evaluate(() => globalThis.__fs.dest.listFiles());
   assert.ok(dayFiles.includes('2023년/5월/12일/IMG_0001.jpg'), dayFiles.join('\n'));
   assert.ok(dayFiles.includes('2023년/5월/20일/IMG_0002.jpg'), dayFiles.join('\n'));
@@ -75,12 +76,58 @@ const shotDir = process.argv[2];
   // 다시 열면 분류 단위/이름 형식은 기억하고, 방식은 항상 '복사'로 시작한다
   await page.check('input[name="mode"][value="move"]');
   await page.uncheck('#videos');
+  // 저장 직후 바로 새로고침하면 브라우저가 저장을 마치기 전에 다시 열릴 때가 있어서 잠깐 기다림
+  await page.waitForTimeout(300);
   await page.reload();
   assert.equal(await page.isChecked('#videos'), false);
   assert.equal(await page.isChecked('input[name="layout"][value="day"]'), true);
   assert.equal(await page.isChecked('input[name="format"][value="korean"]'), true);
   assert.equal(await page.isChecked('input[name="mode"][value="copy"]'), true);
+  await page.close();
 
+  await testSameFolder(browser);
   await browser.close();
   console.log('UI 테스트 통과');
 })().catch((e) => { console.error(e); process.exit(1); });
+
+// 가져올 폴더와 저장할 폴더가 같으면: 이동만 되고, 제자리 파일은 그대로, 빈 폴더는 남겨두고 알려준다
+async function testSameFolder(browser) {
+  const page = await browser.newPage({ viewport: { width: 760, height: 900 }, deviceScaleFactor: shotDir ? 2 : 1 });
+  page.on('pageerror', (e) => { throw e; });
+  page.on('dialog', (d) => d.accept());
+  await page.addInitScript({ path: path.join(__dirname, 'fakeFs.js') });
+  await page.addInitScript(() => {
+    localStorage.clear();
+    const { FakeDir, makeJpegWithExif } = globalThis.FakeFs;
+    const dir = new FakeDir('사진')
+      .addFile('새사진.jpg', makeJpegWithExif('2026:10:01 10:00:00'))
+      .addFile('2026년/10월/기존.jpg', makeJpegWithExif('2026:10:05 10:00:00'))
+      .addFile('2026/10/옛날형식.jpg', makeJpegWithExif('2026:10:07 10:00:00'));
+    globalThis.__dir = dir;
+    window.showDirectoryPicker = async () => dir;
+  });
+  await page.goto(html);
+  const waitStatus = (text) => page.waitForFunction((t) => document.querySelector('#status').textContent.includes(t), text);
+
+  await page.click('#pickSrc');
+  await page.click('#pickDest');
+  await waitStatus('같은 폴더 안에서');
+  assert.equal(await page.isDisabled('input[name="mode"][value="copy"]'), true);
+  assert.equal(await page.isChecked('input[name="mode"][value="move"]'), true);
+  assert.equal(await page.isVisible('#modeHint'), true);
+
+  await page.click('#preview');
+  await waitStatus('이렇게 정리돼요');
+  assert.match(await page.textContent('#summary'), /이미 제자리 1/);
+  assert.equal(await page.locator('.row.stay').count(), 1);
+
+  await page.click('#run');
+  await waitStatus('옮겼어요');
+  assert.equal(await page.textContent('#status'), '2개 옮겼어요. 1개는 이미 제자리라 그대로 뒀어요. 빈 폴더 2개가 남아 있어요.');
+  assert.deepEqual(await page.evaluate(() => globalThis.__dir.listFiles()),
+    ['2026년/10월/기존.jpg', '2026년/10월/새사진.jpg', '2026년/10월/옛날형식.jpg']);
+  assert.equal(await page.evaluate(() => globalThis.__dir.entries.has('2026')), true); // 빈 폴더는 지우지 않음
+  assert.match(await page.textContent('#results'), /2026\/10\/.*빈 폴더/);
+  if (shotDir) { await page.waitForTimeout(300); await page.screenshot({ path: path.join(shotDir, 'same.png'), fullPage: true }); }
+  await page.close();
+}

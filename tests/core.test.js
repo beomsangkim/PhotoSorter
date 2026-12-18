@@ -202,3 +202,44 @@ test('되돌리기: 복사는 지우고, 이동은 원래 자리로 돌린다', 
     assert.deepEqual(dest.listFiles(), [], mode);
   }
 });
+
+// ---- 같은 폴더 안에서 정리 ---------------------------------------------
+function sortedFolder() {
+  return new FakeDir('사진')
+    .addFile('새사진.jpg', makeJpegWithExif('2026:10:01 10:00:00'))
+    .addFile('2026년/10월/기존.jpg', makeJpegWithExif('2026:10:05 10:00:00'))
+    .addFile('2026/10/옛날형식.jpg', makeJpegWithExif('2026:10:07 10:00:00'));
+}
+
+test('같은 폴더: 이미 맞는 자리의 파일은 그대로 두고, 나머지만 옮긴다', async () => {
+  const dir = sortedFolder();
+  const plan = await planner.buildPlan(await planner.scanPhotos(dir, { skipDir: dir }), { layout: 'month', format: 'korean', inPlace: true });
+  assert.deepEqual(plan.filter((p) => p.stay).map((p) => p.name), ['기존.jpg']);
+
+  const { log, errors, stayed } = await executor.executePlan(plan, dir, 'move');
+  assert.deepEqual(errors, []);
+  assert.equal(stayed, 1);
+  assert.equal(log.length, 2);
+  assert.deepEqual(dir.listFiles(), ['2026년/10월/기존.jpg', '2026년/10월/새사진.jpg', '2026년/10월/옛날형식.jpg']);
+
+  // 빈 폴더는 지우지 않고 찾아서 알려주기만 한다
+  assert.deepEqual(await planner.findEmptyDirs(dir), ['2026', '2026/10']);
+  assert.ok(dir.entries.has('2026'));
+});
+
+test('같은 폴더: 년/월 → 년/월/일로 다시 나누고 되돌릴 수 있다', async () => {
+  const dir = sortedFolder();
+  const before = dir.listFiles();
+  const plan = await planner.buildPlan(await planner.scanPhotos(dir), { layout: 'day', format: 'korean', inPlace: true });
+  const { log } = await executor.executePlan(plan, dir, 'move');
+  assert.deepEqual(dir.listFiles(), ['2026년/10월/1일/새사진.jpg', '2026년/10월/5일/기존.jpg', '2026년/10월/7일/옛날형식.jpg']);
+  await executor.undo(log);
+  assert.deepEqual(dir.listFiles(), before);
+});
+
+test('빈 폴더 찾기: 파일이 있는 폴더는 비어 있지 않다', async () => {
+  const dir = new FakeDir('d').addFile('a/b/x.jpg');
+  await dir.getDirectoryHandle('a', { create: true }).then((a) => a.getDirectoryHandle('빈', { create: true }));
+  await dir.getDirectoryHandle('c', { create: true });
+  assert.deepEqual(await planner.findEmptyDirs(dir), ['a/빈', 'c']);
+});

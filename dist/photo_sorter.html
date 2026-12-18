@@ -46,7 +46,7 @@ h1 { margin: 0 0 20px; font-size: 22px; }
 
 .folders, .options {
   display: grid;
-  grid-template-columns: 80px 1fr;
+  grid-template-columns: 88px 1fr;
   gap: 10px 12px;
   align-items: center;
   margin-bottom: 18px;
@@ -104,7 +104,7 @@ button.primary:hover:not(:disabled) { background: #1d4ed8; }
 }
 .row {
   display: grid;
-  grid-template-columns: 1fr auto 1fr 56px;
+  grid-template-columns: 1fr auto 1fr 80px;
   gap: 8px;
   padding: 5px 2px;
   border-bottom: 1px solid var(--line);
@@ -113,54 +113,56 @@ button.primary:hover:not(:disabled) { background: #1d4ed8; }
 .row .arrow, .row .source { color: var(--muted); }
 .row.warn .source { color: var(--warn); }
 .row.error { color: var(--error); }
+.row.stay { color: var(--muted); }
 .more { padding: 6px 2px; color: var(--muted); }
 </style>
 </head>
 <body>
   <main class="card">
-    <h1>📷 사진 자동 분류기</h1>
+    <h1>사진 자동 분류기</h1>
 
     <p id="unsupported" class="notice" hidden>
-      이 브라우저는 폴더 접근을 지원하지 않습니다. <b>Chrome</b> 또는 <b>Edge</b>로 열어주세요.
+      이 브라우저에서는 쓸 수 없어요. Chrome이나 Edge로 열어 주세요.
     </p>
 
     <section class="folders">
-      <label>원본 폴더</label>
-      <div class="picker"><span id="srcName" class="path empty">선택 안 함</span><button id="pickSrc">찾기</button></div>
-      <label>대상 폴더</label>
-      <div class="picker"><span id="destName" class="path empty">선택 안 함</span><button id="pickDest">찾기</button></div>
+      <label>가져올 폴더</label>
+      <div class="picker"><span id="srcName" class="path empty">고르지 않음</span><button id="pickSrc">고르기</button></div>
+      <label>저장할 폴더</label>
+      <div class="picker"><span id="destName" class="path empty">고르지 않음</span><button id="pickDest">고르기</button></div>
     </section>
 
     <section class="options">
-      <label>분류 단위</label>
+      <label>나누기</label>
       <div id="layoutOptions" class="choices"></div>
       <label>폴더 이름</label>
       <div id="formatOptions" class="choices"></div>
       <label>방식</label>
       <div class="choices">
-        <label><input type="radio" name="mode" value="copy" checked> 복사 <small>(원본 유지)</small></label>
+        <label><input type="radio" name="mode" value="copy" checked> 복사 <small>원본은 그대로</small></label>
         <label><input type="radio" name="mode" value="move"> 이동</label>
+        <small id="modeHint" hidden>같은 폴더라서 이동만 돼요</small>
       </div>
       <label>범위</label>
       <div class="choices">
-        <label><input type="checkbox" id="recursive" checked> 하위 폴더 포함</label>
-        <label><input type="checkbox" id="videos" checked> 동영상 포함</label>
+        <label><input type="checkbox" id="recursive" checked> 하위 폴더까지</label>
+        <label><input type="checkbox" id="videos" checked> 동영상도</label>
       </div>
     </section>
 
     <div class="actions">
       <button id="preview" disabled>미리보기</button>
-      <button id="run" class="primary" disabled>정리 시작</button>
+      <button id="run" class="primary" disabled>정리하기</button>
     </div>
 
     <div class="progress"><div id="bar"></div></div>
-    <p id="status" class="status">원본 폴더와 대상 폴더를 골라주세요.</p>
+    <p id="status" class="status">가져올 폴더와 저장할 폴더를 골라 주세요.</p>
 
     <div id="summary" class="summary"></div>
     <div id="results" class="results"></div>
 
     <div class="actions right">
-      <button id="undo" disabled>마지막 작업 취소</button>
+      <button id="undo" disabled>되돌리기</button>
     </div>
   </main>
 
@@ -406,16 +408,22 @@ var PS = globalThis.PS || (globalThis.PS = {});
   // ---- 읽는 순서 -------------------------------------------------------
   // match: 이 방법을 쓸 파일인지 (없으면 모든 파일)
   // reliable: 촬영 시각을 직접 읽는 믿을 만한 방법인지 (아니면 미리보기에 주황색 표시)
+  // label: 화면에 보여줄 이름
   const isIsoVideo = (file) => ISO_VIDEO_EXTENSIONS.includes(file.name.split('.').pop().toLowerCase());
   const READERS = [
-    { name: 'EXIF',     reliable: true, match: (file) => mediaKind(file.name) === 'photo', read: readExifDate },
-    { name: '영상정보', reliable: true, match: isIsoVideo, read: readVideoDate },
-    { name: '파일명',   read: async (file) => readFilenameDate(file.name) },
-    { name: '수정일',   read: async (file) => readModifiedDate(file) },
+    { name: 'EXIF',     label: '찍은 날짜',   reliable: true, match: (file) => mediaKind(file.name) === 'photo', read: readExifDate },
+    { name: '영상정보', label: '찍은 날짜',   reliable: true, match: isIsoVideo, read: readVideoDate },
+    { name: '파일명',   label: '파일 이름',   read: async (file) => readFilenameDate(file.name) },
+    { name: '수정일',   label: '수정한 날짜', read: async (file) => readModifiedDate(file) },
   ];
 
   function isReliable(source) {
     return READERS.some((r) => r.name === source && r.reliable);
+  }
+
+  function labelOf(source) {
+    const reader = READERS.find((r) => r.name === source);
+    return reader ? reader.label : '날짜 모름';
   }
 
   // 반환값: { date: {year, month, day} | null, source: 'EXIF' | '영상정보' | '파일명' | '수정일' | null }
@@ -429,7 +437,7 @@ var PS = globalThis.PS || (globalThis.PS = {});
   }
 
   PS.dateReader = {
-    READERS, getPhotoDate, isReliable, mediaKind, makeDate,
+    READERS, getPhotoDate, isReliable, labelOf, mediaKind, makeDate,
     readExifDateFromBytes, readVideoDate, readFilenameDate, readModifiedDate,
   };
 })();
@@ -447,9 +455,9 @@ var PS = globalThis.PS || (globalThis.PS = {});
   const pad = (n) => String(n).padStart(2, '0');
 
   const LAYOUTS = {
-    year:  { label: '년도',     depth: 1 },
-    month: { label: '년/월',    depth: 2 },
-    day:   { label: '년/월/일', depth: 3 },
+    year:  { label: '연도별', depth: 1 },
+    month: { label: '월별',   depth: 2 },
+    day:   { label: '일별',   depth: 3 },
   };
 
   // 첫 번째 항목이 기본값입니다.
@@ -507,20 +515,25 @@ var PS = globalThis.PS || (globalThis.PS = {});
     return found;
   }
 
-  // 계획 한 줄: { handle, parent, path, name, date, source, folders }
-  // options: { layout: 'year' | 'month' | 'day', format: 'korean' | 'number' }
-  async function buildPlan(photos, { layout, format }, onProgress = () => {}) {
+  const samePath = (a, b) => a.length === b.length && a.every((name, i) => name === b[i]);
+
+  // 계획 한 줄: { handle, parent, path, name, date, source, folders, stay }
+  // options: { layout: 'year' | 'month' | 'day', format: 'korean' | 'number', inPlace }
+  // inPlace: 원본과 대상이 같은 폴더일 때 true. 이미 맞는 자리에 있는 파일은 stay = true로 두고 건드리지 않습니다.
+  async function buildPlan(photos, { layout, format, inPlace = false }, onProgress = () => {}) {
     const plan = [];
     for (let i = 0; i < photos.length; i++) {
       const photo = photos[i];
       const file = await photo.handle.getFile();
       const { date, source } = await PS.dateReader.getPhotoDate(file);
+      const folders = PS.layout.folderFor(date, layout, format);
       plan.push({
         ...photo,
         name: photo.handle.name,
         date,
         source,
-        folders: PS.layout.folderFor(date, layout, format),
+        folders,
+        stay: inPlace && samePath(photo.path, folders),
       });
       onProgress(i + 1, photos.length);
     }
@@ -539,7 +552,29 @@ var PS = globalThis.PS || (globalThis.PS = {});
     return counts;
   }
 
-  PS.planner = { isTarget, scanPhotos, buildPlan, summarize };
+  // 비어 있는 하위 폴더 경로를 모두 찾습니다. 지우지는 않고 알려주기만 합니다.
+  // 예) ['2026', '2026/10']  (안에 빈 폴더만 있는 폴더도 빈 폴더로 셉니다)
+  async function findEmptyDirs(dirHandle) {
+    const found = [];
+    // 반환값: 이 폴더가 비었는지
+    async function walk(dir, prefix) {
+      let empty = true;
+      for await (const entry of dir.values()) {
+        if (entry.kind === 'file') {
+          empty = false;
+        } else {
+          const path = prefix + entry.name;
+          if (await walk(entry, path + '/')) found.push(path);
+          else empty = false;
+        }
+      }
+      return empty;
+    }
+    await walk(dirHandle, '');
+    return found.sort();
+  }
+
+  PS.planner = { isTarget, scanPhotos, buildPlan, summarize, findEmptyDirs };
 })();
 
 if (typeof module === 'object') module.exports = PS.planner;
@@ -605,12 +640,19 @@ var PS = globalThis.PS || (globalThis.PS = {});
   }
 
   // mode: 'copy' | 'move'
-  // 반환값: { log, errors }
+  // stay가 true인 항목(이미 맞는 자리에 있는 파일)은 건너뜁니다.
+  // 반환값: { log, errors, stayed }
   async function executePlan(plan, destRoot, mode, onProgress = () => {}) {
     const log = [];
     const errors = [];
+    let stayed = 0;
     for (let i = 0; i < plan.length; i++) {
       const item = plan[i];
+      if (item.stay) {
+        stayed++;
+        onProgress(i + 1, plan.length);
+        continue;
+      }
       try {
         const destDir = await getSubDir(destRoot, item.folders);
         const destName = await uniqueName(destDir, item.name);
@@ -625,7 +667,7 @@ var PS = globalThis.PS || (globalThis.PS = {});
       }
       onProgress(i + 1, plan.length);
     }
-    return { log, errors };
+    return { log, errors, stayed };
   }
 
   // 마지막 작업을 거꾸로 되돌립니다.
@@ -666,6 +708,7 @@ if (typeof module === 'object') module.exports = PS.executor;
     plan: null,     // 미리보기로 만든 계획
     planKey: null,  // 계획을 만들 때의 설정 (설정이 바뀌면 다시 만듦)
     lastLog: null,  // 되돌리기용 기록
+    same: false,    // 가져올 폴더와 저장할 폴더가 같은지 (제자리 정리)
     busy: false,
   };
 
@@ -673,10 +716,11 @@ if (typeof module === 'object') module.exports = PS.executor;
   const getRadio = (name) => document.querySelector(`input[name="${name}"]:checked`).value;
   const getLayout = () => getRadio('layout');
   const getFormat = () => getRadio('format');
-  const getMode = () => getRadio('mode');
+  const getMode = () => (state.same ? 'move' : getRadio('mode'));
   const getRecursive = () => $('recursive').checked;
   const getVideos = () => $('videos').checked;
   const settingsKey = () => [getLayout(), getFormat(), getRecursive(), getVideos()].join('|');
+  const n = (count) => count.toLocaleString();
 
   // ---- 화면 갱신 -------------------------------------------------------
   function setStatus(text, isError = false) {
@@ -712,28 +756,37 @@ if (typeof module === 'object') module.exports = PS.executor;
       summary.append(c);
     };
     const videoCount = plan.filter((item) => PS.dateReader.mediaKind(item.name) === 'video').length;
-    chip(`사진 ${(plan.length - videoCount).toLocaleString()}장`);
-    if (videoCount) chip(`동영상 ${videoCount.toLocaleString()}개`);
+    chip(`사진 ${n(plan.length - videoCount)}장`);
+    if (videoCount) chip(`동영상 ${n(videoCount)}개`);
+
+    // 날짜를 어디서 알아냈는지. '찍은 날짜'처럼 화면 이름이 같은 것은 합쳐서 셉니다.
+    const byLabel = new Map();
     for (const [source, count] of Object.entries(PS.planner.summarize(plan))) {
-      chip(`${source} ${count.toLocaleString()}`, !PS.dateReader.isReliable(source));
+      const label = PS.dateReader.labelOf(source);
+      const prev = byLabel.get(label) || { count: 0, warn: false };
+      byLabel.set(label, { count: prev.count + count, warn: !PS.dateReader.isReliable(source) });
     }
+    for (const [label, { count, warn }] of byLabel) chip(`${label} ${n(count)}`, warn);
+
+    const stayCount = plan.filter((item) => item.stay).length;
+    if (stayCount) chip(`이미 제자리 ${n(stayCount)}`);
 
     const results = $('results');
     results.replaceChildren();
     const limit = PS.config.previewRowLimit;
     for (const item of plan.slice(0, limit)) {
       const row = document.createElement('div');
-      row.className = 'row' + (PS.dateReader.isReliable(item.source) ? '' : ' warn');
+      row.className = 'row' + (item.stay ? ' stay' : PS.dateReader.isReliable(item.source) ? '' : ' warn');
       row.append(
         cell([...item.path, item.name].join('/')),
         cell('→', 'arrow'),
-        cell(item.folders.join('/') + '/'),
-        cell(item.source || '날짜없음', 'source'),
+        cell(item.stay ? '그대로' : item.folders.join('/') + '/'),
+        cell(PS.dateReader.labelOf(item.source), 'source'),
       );
       results.append(row);
     }
     if (plan.length > limit) {
-      results.append(cell(`… 외 ${(plan.length - limit).toLocaleString()}개`, 'more'));
+      results.append(cell(`그 밖에 ${n(plan.length - limit)}개 더`, 'more'));
     }
   }
 
@@ -746,6 +799,26 @@ if (typeof module === 'object') module.exports = PS.executor;
     }
   }
 
+  function showEmptyDirs(paths) {
+    for (const path of paths) {
+      const row = document.createElement('div');
+      row.className = 'row stay';
+      row.append(cell(path + '/'), cell(''), cell('남겨 둠'), cell('빈 폴더', 'source'));
+      $('results').append(row);
+    }
+  }
+
+  // 같은 폴더를 골랐으면 이동만 되게 막습니다. 같은 폴더 안에서 복사하면 사진이 두 벌이 되기 때문입니다.
+  async function updateSameFolder() {
+    const wasSame = state.same;
+    state.same = !!(state.src && state.dest) && await state.src.isSameEntry(state.dest);
+    const copy = document.querySelector('input[name="mode"][value="copy"]');
+    copy.disabled = state.same;
+    $('modeHint').hidden = !state.same;
+    if (state.same) document.querySelector('input[name="mode"][value="move"]').checked = true;
+    else if (wasSame) copy.checked = true; // 다른 폴더로 바꾸면 다시 안전한 복사로
+  }
+
   // ---- 폴더 선택 -------------------------------------------------------
   async function pickFolder(which) {
     try {
@@ -754,10 +827,12 @@ if (typeof module === 'object') module.exports = PS.executor;
       const label = $(which + 'Name');
       label.textContent = handle.name;
       label.classList.remove('empty');
+      await updateSameFolder();
       invalidatePlan();
-      if (state.src && state.dest) setStatus('미리보기로 확인하거나 바로 정리를 시작하세요.');
+      if (state.same) setStatus('같은 폴더 안에서 정리해요. 이미 맞는 자리에 있는 파일은 건드리지 않아요.');
+      else if (state.src && state.dest) setStatus('미리보기로 먼저 확인해 볼 수 있어요.');
     } catch (e) {
-      if (e.name !== 'AbortError') setStatus('폴더를 열 수 없습니다: ' + e.message, true);
+      if (e.name !== 'AbortError') setStatus('폴더를 열지 못했어요. ' + e.message, true);
     }
   }
 
@@ -774,16 +849,17 @@ if (typeof module === 'object') module.exports = PS.executor;
 
   // ---- 작업 ------------------------------------------------------------
   async function makePlan() {
-    setStatus('파일을 찾는 중…');
+    setStatus('파일 찾는 중…');
     setProgress(0, 0);
     const photos = await PS.planner.scanPhotos(state.src, { recursive: getRecursive(), videos: getVideos(), skipDir: state.dest });
     if (photos.length === 0) {
-      setStatus(getVideos() ? '원본 폴더에 사진이나 동영상이 없습니다.' : '원본 폴더에 사진이 없습니다.', true);
+      setStatus(getVideos() ? '가져올 폴더에 사진이나 동영상이 없어요.' : '가져올 폴더에 사진이 없어요.', true);
       return null;
     }
-    const plan = await PS.planner.buildPlan(photos, { layout: getLayout(), format: getFormat() }, (done, total) => {
+    const options = { layout: getLayout(), format: getFormat(), inPlace: state.same };
+    const plan = await PS.planner.buildPlan(photos, options, (done, total) => {
       setProgress(done, total);
-      setStatus(`날짜 읽는 중… ${done.toLocaleString()} / ${total.toLocaleString()}`);
+      setStatus(`날짜 읽는 중… ${n(done)} / ${n(total)}`);
     });
     state.plan = plan;
     state.planKey = settingsKey();
@@ -797,7 +873,7 @@ if (typeof module === 'object') module.exports = PS.executor;
     try {
       await task();
     } catch (e) {
-      setStatus('오류: ' + e.message, true);
+      setStatus('문제가 생겼어요. ' + e.message, true);
     } finally {
       state.busy = false;
       refreshButtons();
@@ -807,47 +883,57 @@ if (typeof module === 'object') module.exports = PS.executor;
   function onPreview() {
     runTask(async () => {
       const plan = await makePlan();
-      if (plan) setStatus(`미리보기 완료. 아래 내용대로 정리합니다. (아직 파일은 바뀌지 않았습니다)`);
+      if (plan) setStatus('이렇게 정리돼요. 아직 아무 파일도 옮기지 않았어요.');
     });
   }
 
   function onRun() {
     runTask(async () => {
       const mode = getMode();
-      if (!await ensurePermission(state.dest, 'readwrite')) return setStatus('대상 폴더에 쓰기 권한이 필요합니다.', true);
+      if (!await ensurePermission(state.dest, 'readwrite')) return setStatus('저장할 폴더에 쓰기를 허용해 주세요.', true);
       if (mode === 'move' && !await ensurePermission(state.src, 'readwrite')) {
-        return setStatus('이동하려면 원본 폴더에 쓰기 권한이 필요합니다.', true);
+        return setStatus('이동하려면 가져올 폴더에도 쓰기를 허용해 주세요.', true);
       }
 
       const plan = state.plan && state.planKey === settingsKey() ? state.plan : await makePlan();
       if (!plan) return;
 
-      const verb = mode === 'move' ? '이동' : '복사';
-      const { log, errors } = await PS.executor.executePlan(plan, state.dest, mode, (done, total) => {
+      const { log, errors, stayed } = await PS.executor.executePlan(plan, state.dest, mode, (done, total) => {
         setProgress(done, total);
-        setStatus(`${verb} 중… ${done.toLocaleString()} / ${total.toLocaleString()}`);
+        setStatus(`${mode === 'move' ? '옮기는' : '복사하는'} 중… ${n(done)} / ${n(total)}`);
       });
       state.lastLog = log;
       invalidatePlan(); // 파일이 바뀌었으니 다음 작업 때 다시 읽음
       showErrors(errors);
-      const failText = errors.length ? `, 실패 ${errors.length}개 (위 목록 참고)` : '';
-      setStatus(`완료! ${log.length.toLocaleString()}개 ${verb}${failText}`, errors.length > 0);
+
+      // 이동하고 나면 빈 폴더가 생길 수 있어요. 지우지 않고 알려만 줍니다.
+      const emptyDirs = mode === 'move' ? await PS.planner.findEmptyDirs(state.src) : [];
+      showEmptyDirs(emptyDirs);
+
+      const parts = [`${n(log.length)}개 ${mode === 'move' ? '옮겼어요' : '복사했어요'}.`];
+      if (stayed) parts.push(`${n(stayed)}개는 이미 제자리라 그대로 뒀어요.`);
+      if (errors.length) parts.push(`${n(errors.length)}개는 실패했어요.`);
+      if (emptyDirs.length) parts.push(`빈 폴더 ${n(emptyDirs.length)}개가 남아 있어요.`);
+      setStatus(parts.join(' '), errors.length > 0);
     });
   }
 
   function onUndo() {
-    const count = state.lastLog.length;
-    if (!confirm(`마지막 작업(${count.toLocaleString()}개)을 되돌릴까요?`)) return;
+    const count = n(state.lastLog.length);
+    const question = state.lastLog[0].mode === 'move'
+      ? `방금 옮긴 ${count}개를 원래 자리로 돌려놓을까요?`
+      : `방금 복사한 ${count}개를 지울까요? 원본은 그대로 있어요.`;
+    if (!confirm(question)) return;
     runTask(async () => {
       const { errors } = await PS.executor.undo(state.lastLog, (done, total) => {
         setProgress(done, total);
-        setStatus(`되돌리는 중… ${done.toLocaleString()} / ${total.toLocaleString()}`);
+        setStatus(`되돌리는 중… ${n(done)} / ${n(total)}`);
       });
       state.lastLog = null;
       $('summary').replaceChildren();
       $('results').replaceChildren();
       showErrors(errors);
-      setStatus(errors.length ? `되돌리기 완료, 실패 ${errors.length}개` : '되돌리기 완료', errors.length > 0);
+      setStatus(errors.length ? `되돌렸어요. ${n(errors.length)}개는 실패했어요.` : '되돌렸어요.', errors.length > 0);
     });
   }
 
@@ -902,7 +988,7 @@ if (typeof module === 'object') module.exports = PS.executor;
     $('undo').onclick = onUndo;
     document.querySelectorAll('.options input').forEach((el) => el.addEventListener('change', () => {
       saveSettings();
-      if (state.plan && state.planKey !== settingsKey()) setStatus('설정이 바뀌었습니다. 정리할 때 다시 계산합니다.');
+      if (state.plan && state.planKey !== settingsKey()) setStatus('설정을 바꿨어요. 정리할 때 새 설정으로 다시 계산해요.');
     }));
     refreshButtons();
   }

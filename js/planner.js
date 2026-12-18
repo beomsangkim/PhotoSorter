@@ -27,20 +27,25 @@ var PS = globalThis.PS || (globalThis.PS = {});
     return found;
   }
 
-  // 계획 한 줄: { handle, parent, path, name, date, source, folders }
-  // options: { layout: 'year' | 'month' | 'day', format: 'korean' | 'number' }
-  async function buildPlan(photos, { layout, format }, onProgress = () => {}) {
+  const samePath = (a, b) => a.length === b.length && a.every((name, i) => name === b[i]);
+
+  // 계획 한 줄: { handle, parent, path, name, date, source, folders, stay }
+  // options: { layout: 'year' | 'month' | 'day', format: 'korean' | 'number', inPlace }
+  // inPlace: 원본과 대상이 같은 폴더일 때 true. 이미 맞는 자리에 있는 파일은 stay = true로 두고 건드리지 않습니다.
+  async function buildPlan(photos, { layout, format, inPlace = false }, onProgress = () => {}) {
     const plan = [];
     for (let i = 0; i < photos.length; i++) {
       const photo = photos[i];
       const file = await photo.handle.getFile();
       const { date, source } = await PS.dateReader.getPhotoDate(file);
+      const folders = PS.layout.folderFor(date, layout, format);
       plan.push({
         ...photo,
         name: photo.handle.name,
         date,
         source,
-        folders: PS.layout.folderFor(date, layout, format),
+        folders,
+        stay: inPlace && samePath(photo.path, folders),
       });
       onProgress(i + 1, photos.length);
     }
@@ -59,7 +64,29 @@ var PS = globalThis.PS || (globalThis.PS = {});
     return counts;
   }
 
-  PS.planner = { isTarget, scanPhotos, buildPlan, summarize };
+  // 비어 있는 하위 폴더 경로를 모두 찾습니다. 지우지는 않고 알려주기만 합니다.
+  // 예) ['2026', '2026/10']  (안에 빈 폴더만 있는 폴더도 빈 폴더로 셉니다)
+  async function findEmptyDirs(dirHandle) {
+    const found = [];
+    // 반환값: 이 폴더가 비었는지
+    async function walk(dir, prefix) {
+      let empty = true;
+      for await (const entry of dir.values()) {
+        if (entry.kind === 'file') {
+          empty = false;
+        } else {
+          const path = prefix + entry.name;
+          if (await walk(entry, path + '/')) found.push(path);
+          else empty = false;
+        }
+      }
+      return empty;
+    }
+    await walk(dirHandle, '');
+    return found.sort();
+  }
+
+  PS.planner = { isTarget, scanPhotos, buildPlan, summarize, findEmptyDirs };
 })();
 
 if (typeof module === 'object') module.exports = PS.planner;

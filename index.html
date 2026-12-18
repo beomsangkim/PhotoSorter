@@ -8,49 +8,50 @@
 </head>
 <body>
   <main class="card">
-    <h1>📷 사진 자동 분류기</h1>
+    <h1>사진 자동 분류기</h1>
 
     <p id="unsupported" class="notice" hidden>
-      이 브라우저는 폴더 접근을 지원하지 않습니다. <b>Chrome</b> 또는 <b>Edge</b>로 열어주세요.
+      이 브라우저에서는 쓸 수 없어요. Chrome이나 Edge로 열어 주세요.
     </p>
 
     <section class="folders">
-      <label>원본 폴더</label>
-      <div class="picker"><span id="srcName" class="path empty">선택 안 함</span><button id="pickSrc">찾기</button></div>
-      <label>대상 폴더</label>
-      <div class="picker"><span id="destName" class="path empty">선택 안 함</span><button id="pickDest">찾기</button></div>
+      <label>가져올 폴더</label>
+      <div class="picker"><span id="srcName" class="path empty">고르지 않음</span><button id="pickSrc">고르기</button></div>
+      <label>저장할 폴더</label>
+      <div class="picker"><span id="destName" class="path empty">고르지 않음</span><button id="pickDest">고르기</button></div>
     </section>
 
     <section class="options">
-      <label>분류 단위</label>
+      <label>나누기</label>
       <div id="layoutOptions" class="choices"></div>
       <label>폴더 이름</label>
       <div id="formatOptions" class="choices"></div>
       <label>방식</label>
       <div class="choices">
-        <label><input type="radio" name="mode" value="copy" checked> 복사 <small>(원본 유지)</small></label>
+        <label><input type="radio" name="mode" value="copy" checked> 복사 <small>원본은 그대로</small></label>
         <label><input type="radio" name="mode" value="move"> 이동</label>
+        <small id="modeHint" hidden>같은 폴더라서 이동만 돼요</small>
       </div>
       <label>범위</label>
       <div class="choices">
-        <label><input type="checkbox" id="recursive" checked> 하위 폴더 포함</label>
-        <label><input type="checkbox" id="videos" checked> 동영상 포함</label>
+        <label><input type="checkbox" id="recursive" checked> 하위 폴더까지</label>
+        <label><input type="checkbox" id="videos" checked> 동영상도</label>
       </div>
     </section>
 
     <div class="actions">
       <button id="preview" disabled>미리보기</button>
-      <button id="run" class="primary" disabled>정리 시작</button>
+      <button id="run" class="primary" disabled>정리하기</button>
     </div>
 
     <div class="progress"><div id="bar"></div></div>
-    <p id="status" class="status">원본 폴더와 대상 폴더를 골라주세요.</p>
+    <p id="status" class="status">가져올 폴더와 저장할 폴더를 골라 주세요.</p>
 
     <div id="summary" class="summary"></div>
     <div id="results" class="results"></div>
 
     <div class="actions right">
-      <button id="undo" disabled>마지막 작업 취소</button>
+      <button id="undo" disabled>되돌리기</button>
     </div>
   </main>
 

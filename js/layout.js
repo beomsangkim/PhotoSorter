@@ -8,9 +8,9 @@ var PS = globalThis.PS || (globalThis.PS = {});
   const pad = (n) => String(n).padStart(2, '0');
 
   const LAYOUTS = {
-    year:  { label: '년도',     depth: 1 },
-    month: { label: '년/월',    depth: 2 },
-    day:   { label: '년/월/일', depth: 3 },
+    year:  { label: '연도별', depth: 1 },
+    month: { label: '월별',   depth: 2 },
+    day:   { label: '일별',   depth: 3 },
   };
 
   // 첫 번째 항목이 기본값입니다.
