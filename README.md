@@ -15,7 +15,7 @@
 
 ## 준비
 
-1. [`dist/photo_sorter.html`](dist/photo_sorter.html) 파일을 내려받습니다. 링크를 누른 뒤 오른쪽 위의 ⬇ 버튼(Download raw file)을 누르면 됩니다.
+1. **[photo_sorter.html 내려받기](https://github.com/beomsangkim/PhotoSorter/releases/latest/download/photo_sorter.html)** 를 누릅니다. 항상 최신 버전이 받아집니다. 바뀐 점은 [릴리스 목록](https://github.com/beomsangkim/PhotoSorter/releases)에서 볼 수 있습니다.
 2. 받은 파일을 Chrome이나 Edge로 엽니다. Windows와 Mac 모두 됩니다.
 
 Safari와 Firefox에서는 쓸 수 없습니다. 두 브라우저는 웹 페이지가 폴더에 파일을 저장하는 기능을 지원하지 않습니다.
