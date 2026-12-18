@@ -17,7 +17,8 @@
   const getFormat = () => getRadio('format');
   const getMode = () => getRadio('mode');
   const getRecursive = () => $('recursive').checked;
-  const settingsKey = () => [getLayout(), getFormat(), getRecursive()].join('|');
+  const getVideos = () => $('videos').checked;
+  const settingsKey = () => [getLayout(), getFormat(), getRecursive(), getVideos()].join('|');
 
   // ---- 화면 갱신 -------------------------------------------------------
   function setStatus(text, isError = false) {
@@ -52,9 +53,11 @@
       const c = cell(text, 'chip' + (warn ? ' warn' : ''));
       summary.append(c);
     };
-    chip(`사진 ${plan.length.toLocaleString()}장`);
+    const videoCount = plan.filter((item) => PS.dateReader.mediaKind(item.name) === 'video').length;
+    chip(`사진 ${(plan.length - videoCount).toLocaleString()}장`);
+    if (videoCount) chip(`동영상 ${videoCount.toLocaleString()}개`);
     for (const [source, count] of Object.entries(PS.planner.summarize(plan))) {
-      chip(`${source} ${count.toLocaleString()}`, source !== 'EXIF');
+      chip(`${source} ${count.toLocaleString()}`, !PS.dateReader.isReliable(source));
     }
 
     const results = $('results');
@@ -62,7 +65,7 @@
     const limit = PS.config.previewRowLimit;
     for (const item of plan.slice(0, limit)) {
       const row = document.createElement('div');
-      row.className = 'row' + (item.source === 'EXIF' ? '' : ' warn');
+      row.className = 'row' + (PS.dateReader.isReliable(item.source) ? '' : ' warn');
       row.append(
         cell([...item.path, item.name].join('/')),
         cell('→', 'arrow'),
@@ -72,7 +75,7 @@
       results.append(row);
     }
     if (plan.length > limit) {
-      results.append(cell(`… 외 ${(plan.length - limit).toLocaleString()}장`, 'more'));
+      results.append(cell(`… 외 ${(plan.length - limit).toLocaleString()}개`, 'more'));
     }
   }
 
@@ -113,11 +116,11 @@
 
   // ---- 작업 ------------------------------------------------------------
   async function makePlan() {
-    setStatus('사진을 찾는 중…');
+    setStatus('파일을 찾는 중…');
     setProgress(0, 0);
-    const photos = await PS.planner.scanPhotos(state.src, { recursive: getRecursive(), skipDir: state.dest });
+    const photos = await PS.planner.scanPhotos(state.src, { recursive: getRecursive(), videos: getVideos(), skipDir: state.dest });
     if (photos.length === 0) {
-      setStatus('원본 폴더에 사진이 없습니다.', true);
+      setStatus(getVideos() ? '원본 폴더에 사진이나 동영상이 없습니다.' : '원본 폴더에 사진이 없습니다.', true);
       return null;
     }
     const plan = await PS.planner.buildPlan(photos, { layout: getLayout(), format: getFormat() }, (done, total) => {
@@ -169,14 +172,14 @@
       state.lastLog = log;
       invalidatePlan(); // 파일이 바뀌었으니 다음 작업 때 다시 읽음
       showErrors(errors);
-      const failText = errors.length ? `, 실패 ${errors.length}장 (위 목록 참고)` : '';
-      setStatus(`완료! ${log.length.toLocaleString()}장 ${verb}${failText}`, errors.length > 0);
+      const failText = errors.length ? `, 실패 ${errors.length}개 (위 목록 참고)` : '';
+      setStatus(`완료! ${log.length.toLocaleString()}개 ${verb}${failText}`, errors.length > 0);
     });
   }
 
   function onUndo() {
     const count = state.lastLog.length;
-    if (!confirm(`마지막 작업(${count.toLocaleString()}장)을 되돌릴까요?`)) return;
+    if (!confirm(`마지막 작업(${count.toLocaleString()}개)을 되돌릴까요?`)) return;
     runTask(async () => {
       const { errors } = await PS.executor.undo(state.lastLog, (done, total) => {
         setProgress(done, total);
@@ -186,7 +189,7 @@
       $('summary').replaceChildren();
       $('results').replaceChildren();
       showErrors(errors);
-      setStatus(errors.length ? `되돌리기 완료, 실패 ${errors.length}장` : '되돌리기 완료', errors.length > 0);
+      setStatus(errors.length ? `되돌리기 완료, 실패 ${errors.length}개` : '되돌리기 완료', errors.length > 0);
     });
   }
 
@@ -201,7 +204,7 @@
   }
 
   function saveSettings() {
-    const settings = { recursive: getRecursive() };
+    const settings = { recursive: getRecursive(), videos: getVideos() };
     for (const name of SAVED_FIELDS) settings[name] = getRadio(name);
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) { /* 저장 못 해도 동작에는 문제 없음 */ }
   }
@@ -223,6 +226,7 @@
     buildRadios('layoutOptions', 'layout', PS.layout.LAYOUTS, saved.layout || 'month');
     buildRadios('formatOptions', 'format', PS.layout.NAME_FORMATS, saved.format);
     if (typeof saved.recursive === 'boolean') $('recursive').checked = saved.recursive;
+    if (typeof saved.videos === 'boolean') $('videos').checked = saved.videos;
   }
 
   function init() {

@@ -3,23 +3,25 @@
 var PS = globalThis.PS || (globalThis.PS = {});
 
 (function () {
-  function isPhoto(name) {
-    const dot = name.lastIndexOf('.');
-    if (dot < 0) return false;
-    return PS.config.photoExtensions.includes(name.slice(dot + 1).toLowerCase());
+  function isTarget(name, videos) {
+    const kind = PS.dateReader.mediaKind(name);
+    return kind === 'photo' || (videos && kind === 'video');
   }
 
-  // 원본 폴더 안의 사진을 모두 찾습니다.
+  // 원본 폴더 안의 사진(과 동영상)을 모두 찾습니다.
   // 반환값: [{ handle, parent, path: ['하위', '폴더'] }]
+  // recursive: 하위 폴더도 읽을지
+  // videos: 동영상도 포함할지
   // skipDir: 대상 폴더가 원본 폴더 안에 있을 때 다시 읽지 않도록 건너뜀
-  async function scanPhotos(dirHandle, { recursive = true, skipDir = null } = {}, path = []) {
+  async function scanPhotos(dirHandle, options = {}, path = []) {
+    const { recursive = true, videos = true, skipDir = null } = options;
     const found = [];
     for await (const entry of dirHandle.values()) {
       if (entry.kind === 'file') {
-        if (isPhoto(entry.name)) found.push({ handle: entry, parent: dirHandle, path });
+        if (isTarget(entry.name, videos)) found.push({ handle: entry, parent: dirHandle, path });
       } else if (recursive) {
         if (skipDir && await entry.isSameEntry(skipDir)) continue;
-        found.push(...await scanPhotos(entry, { recursive, skipDir }, [...path, entry.name]));
+        found.push(...await scanPhotos(entry, options, [...path, entry.name]));
       }
     }
     return found;
@@ -46,16 +48,18 @@ var PS = globalThis.PS || (globalThis.PS = {});
   }
 
   // 날짜를 어떤 방법으로 알아냈는지 개수를 셉니다. 예) { EXIF: 900, 수정일: 12 }
+  // 순서는 날짜 읽는 순서(EXIF → 영상정보 → 파일명 → 수정일 → 날짜없음)를 따릅니다.
   function summarize(plan) {
+    const order = [...PS.dateReader.READERS.map((r) => r.name), '날짜없음'];
     const counts = {};
-    for (const item of plan) {
-      const key = item.source || '날짜없음';
-      counts[key] = (counts[key] || 0) + 1;
+    for (const key of order) {
+      const count = plan.filter((item) => (item.source || '날짜없음') === key).length;
+      if (count) counts[key] = count;
     }
     return counts;
   }
 
-  PS.planner = { isPhoto, scanPhotos, buildPlan, summarize };
+  PS.planner = { isTarget, scanPhotos, buildPlan, summarize };
 })();
 
 if (typeof module === 'object') module.exports = PS.planner;

@@ -144,6 +144,7 @@ button.primary:hover:not(:disabled) { background: #1d4ed8; }
       <label>범위</label>
       <div class="choices">
         <label><input type="checkbox" id="recursive" checked> 하위 폴더 포함</label>
+        <label><input type="checkbox" id="videos" checked> 동영상 포함</label>
       </div>
     </section>
 
@@ -172,6 +173,10 @@ PS.config = {
   // 분류 대상 확장자 (소문자, 점 없이)
   photoExtensions: ['jpg', 'jpeg', 'png', 'heic', 'heif', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'dng'],
 
+  // 동영상 확장자. mp4/mov/m4v/3gp는 파일 안의 촬영 시각을 읽고,
+  // 나머지는 파일명이나 수정일로 날짜를 정합니다.
+  videoExtensions: ['mp4', 'mov', 'm4v', '3gp', 'avi', 'mkv', 'mts', 'm2ts'],
+
   // EXIF를 찾을 때 파일 앞부분을 얼마나 읽을지 (바이트)
   exifScanBytes: 256 * 1024,
 
@@ -186,11 +191,21 @@ if (typeof module === 'object') module.exports = PS.config;
 // 날짜는 시간대 문제를 피하려고 Date 대신 { year, month, day } 객체로 다룹니다.
 //
 // 새로운 날짜 읽기 방법을 추가하려면 아래 READERS 배열에
-// { name, read: async (file) => 날짜 또는 null } 을 하나 더 넣으면 됩니다.
+// { name, match, reliable, read: async (file) => 날짜 또는 null } 을 하나 더 넣으면 됩니다.
 // 배열 앞에 있는 방법부터 차례로 시도합니다.
 var PS = globalThis.PS || (globalThis.PS = {});
 
 (function () {
+  // 파일 종류: 'photo' | 'video' | null
+  function mediaKind(name) {
+    const dot = name.lastIndexOf('.');
+    if (dot < 0) return null;
+    const ext = name.slice(dot + 1).toLowerCase();
+    if (PS.config.photoExtensions.includes(ext)) return 'photo';
+    if (PS.config.videoExtensions.includes(ext)) return 'video';
+    return null;
+  }
+
   function makeDate(year, month, day) {
     year = Number(year); month = Number(month); day = Number(day);
     if (year < 1900 || year > 2100) return null;
@@ -284,7 +299,85 @@ var PS = globalThis.PS || (globalThis.PS = {});
     return readExifDateFromBytes(new Uint8Array(buf));
   }
 
-  // ---- 2. 파일명 -------------------------------------------------------
+  // ---- 2. 동영상 정보 (MP4, MOV, M4V, 3GP) -----------------------------
+  // 이 형식들은 "상자(box)"가 줄지어 있는 구조입니다. [크기 4바이트][이름 4바이트][내용]
+  // moov 상자 안의 mvhd 상자에 만든 시각이 1904-01-01부터 센 초(UTC)로 들어 있습니다.
+  // 큰 동영상도 상자 머리말만 건너뛰며 찾기 때문에 실제로 읽는 양은 몇 KB입니다.
+  const ISO_VIDEO_EXTENSIONS = ['mp4', 'mov', 'm4v', '3gp'];
+  const SECONDS_1904_TO_1970 = 2082844800;
+  const MOOV_READ_BYTES = 1024 * 1024; // mvhd는 보통 moov 맨 앞에 있음
+
+  function boxType(view, offset) {
+    let s = '';
+    for (let i = 4; i < 8; i++) s += String.fromCharCode(view.getUint8(offset + i));
+    return s;
+  }
+
+  async function readBoxHeader(file, offset) {
+    const view = new DataView(await file.slice(offset, offset + 16).arrayBuffer());
+    if (view.byteLength < 8) return null;
+    let size = view.getUint32(0);
+    let headerSize = 8;
+    if (size === 1) {               // 4GB가 넘는 상자: 크기가 뒤의 8바이트에 있음
+      if (view.byteLength < 16) return null;
+      size = Number(view.getBigUint64(8));
+      headerSize = 16;
+    } else if (size === 0) {        // 파일 끝까지
+      size = file.size - offset;
+    }
+    if (size < headerSize) return null;
+    return { type: boxType(view, 0), size, headerSize };
+  }
+
+  async function findMoov(file) {
+    let offset = 0;
+    for (let n = 0; n < 1000 && offset + 8 <= file.size; n++) {
+      const box = await readBoxHeader(file, offset);
+      if (!box) return null;
+      if (box.type === 'moov') return { start: offset + box.headerSize, size: box.size - box.headerSize };
+      offset += box.size;
+    }
+    return null;
+  }
+
+  // moov 내용(bytes)에서 mvhd의 만든 시각(초)을 꺼냅니다.
+  function readMvhdSeconds(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let offset = 0;
+    while (offset + 8 <= view.byteLength) {
+      const size = view.getUint32(offset);
+      if (size < 8) return null;
+      if (boxType(view, offset) === 'mvhd') {
+        if (offset + 20 > view.byteLength) return null;
+        const version = view.getUint8(offset + 8);
+        return version === 1 ? Number(view.getBigUint64(offset + 12)) : view.getUint32(offset + 12);
+      }
+      offset += size;
+    }
+    return null;
+  }
+
+  // 초 → 이 컴퓨터 시간대 기준 날짜. 0이나 1904/1970년 같은 빈 값은 무시합니다.
+  function videoSecondsToDate(seconds) {
+    if (!seconds) return null;
+    const d = new Date((seconds - SECONDS_1904_TO_1970) * 1000);
+    if (d.getFullYear() < 1990) return null;
+    return makeDate(d.getFullYear(), d.getMonth() + 1, d.getDate());
+  }
+
+  async function readVideoDate(file) {
+    try {
+      const moov = await findMoov(file);
+      if (!moov) return null;
+      const end = moov.start + Math.min(moov.size, MOOV_READ_BYTES);
+      const bytes = new Uint8Array(await file.slice(moov.start, end).arrayBuffer());
+      return videoSecondsToDate(readMvhdSeconds(bytes));
+    } catch (e) {
+      return null; // 깨진 파일은 다음 방법으로
+    }
+  }
+
+  // ---- 3. 파일명 -------------------------------------------------------
   // IMG_20230512_..., 2023-05-12 ..., KakaoTalk_20230512..., Screenshot_2023.05.12 등
   const FILENAME_PATTERNS = [
     // 구분자 있음: 2023-05-12, 2023_05_12, 2023.5.12
@@ -303,7 +396,7 @@ var PS = globalThis.PS || (globalThis.PS = {});
     return null;
   }
 
-  // ---- 3. 파일 수정 시간 -----------------------------------------------
+  // ---- 4. 파일 수정 시간 -----------------------------------------------
   function readModifiedDate(file) {
     if (!file.lastModified) return null;
     const d = new Date(file.lastModified);
@@ -311,22 +404,34 @@ var PS = globalThis.PS || (globalThis.PS = {});
   }
 
   // ---- 읽는 순서 -------------------------------------------------------
+  // match: 이 방법을 쓸 파일인지 (없으면 모든 파일)
+  // reliable: 촬영 시각을 직접 읽는 믿을 만한 방법인지 (아니면 미리보기에 주황색 표시)
+  const isIsoVideo = (file) => ISO_VIDEO_EXTENSIONS.includes(file.name.split('.').pop().toLowerCase());
   const READERS = [
-    { name: 'EXIF', read: readExifDate },
-    { name: '파일명', read: async (file) => readFilenameDate(file.name) },
-    { name: '수정일', read: async (file) => readModifiedDate(file) },
+    { name: 'EXIF',     reliable: true, match: (file) => mediaKind(file.name) === 'photo', read: readExifDate },
+    { name: '영상정보', reliable: true, match: isIsoVideo, read: readVideoDate },
+    { name: '파일명',   read: async (file) => readFilenameDate(file.name) },
+    { name: '수정일',   read: async (file) => readModifiedDate(file) },
   ];
 
-  // 반환값: { date: {year, month, day} | null, source: 'EXIF' | '파일명' | '수정일' | null }
+  function isReliable(source) {
+    return READERS.some((r) => r.name === source && r.reliable);
+  }
+
+  // 반환값: { date: {year, month, day} | null, source: 'EXIF' | '영상정보' | '파일명' | '수정일' | null }
   async function getPhotoDate(file) {
     for (const reader of READERS) {
+      if (reader.match && !reader.match(file)) continue;
       const date = await reader.read(file);
       if (date) return { date, source: reader.name };
     }
     return { date: null, source: null };
   }
 
-  PS.dateReader = { READERS, getPhotoDate, readExifDateFromBytes, readFilenameDate, readModifiedDate, makeDate };
+  PS.dateReader = {
+    READERS, getPhotoDate, isReliable, mediaKind, makeDate,
+    readExifDateFromBytes, readVideoDate, readFilenameDate, readModifiedDate,
+  };
 })();
 
 if (typeof module === 'object') module.exports = PS.dateReader;
@@ -378,23 +483,25 @@ if (typeof module === 'object') module.exports = PS.layout;
 var PS = globalThis.PS || (globalThis.PS = {});
 
 (function () {
-  function isPhoto(name) {
-    const dot = name.lastIndexOf('.');
-    if (dot < 0) return false;
-    return PS.config.photoExtensions.includes(name.slice(dot + 1).toLowerCase());
+  function isTarget(name, videos) {
+    const kind = PS.dateReader.mediaKind(name);
+    return kind === 'photo' || (videos && kind === 'video');
   }
 
-  // 원본 폴더 안의 사진을 모두 찾습니다.
+  // 원본 폴더 안의 사진(과 동영상)을 모두 찾습니다.
   // 반환값: [{ handle, parent, path: ['하위', '폴더'] }]
+  // recursive: 하위 폴더도 읽을지
+  // videos: 동영상도 포함할지
   // skipDir: 대상 폴더가 원본 폴더 안에 있을 때 다시 읽지 않도록 건너뜀
-  async function scanPhotos(dirHandle, { recursive = true, skipDir = null } = {}, path = []) {
+  async function scanPhotos(dirHandle, options = {}, path = []) {
+    const { recursive = true, videos = true, skipDir = null } = options;
     const found = [];
     for await (const entry of dirHandle.values()) {
       if (entry.kind === 'file') {
-        if (isPhoto(entry.name)) found.push({ handle: entry, parent: dirHandle, path });
+        if (isTarget(entry.name, videos)) found.push({ handle: entry, parent: dirHandle, path });
       } else if (recursive) {
         if (skipDir && await entry.isSameEntry(skipDir)) continue;
-        found.push(...await scanPhotos(entry, { recursive, skipDir }, [...path, entry.name]));
+        found.push(...await scanPhotos(entry, options, [...path, entry.name]));
       }
     }
     return found;
@@ -421,16 +528,18 @@ var PS = globalThis.PS || (globalThis.PS = {});
   }
 
   // 날짜를 어떤 방법으로 알아냈는지 개수를 셉니다. 예) { EXIF: 900, 수정일: 12 }
+  // 순서는 날짜 읽는 순서(EXIF → 영상정보 → 파일명 → 수정일 → 날짜없음)를 따릅니다.
   function summarize(plan) {
+    const order = [...PS.dateReader.READERS.map((r) => r.name), '날짜없음'];
     const counts = {};
-    for (const item of plan) {
-      const key = item.source || '날짜없음';
-      counts[key] = (counts[key] || 0) + 1;
+    for (const key of order) {
+      const count = plan.filter((item) => (item.source || '날짜없음') === key).length;
+      if (count) counts[key] = count;
     }
     return counts;
   }
 
-  PS.planner = { isPhoto, scanPhotos, buildPlan, summarize };
+  PS.planner = { isTarget, scanPhotos, buildPlan, summarize };
 })();
 
 if (typeof module === 'object') module.exports = PS.planner;
@@ -566,7 +675,8 @@ if (typeof module === 'object') module.exports = PS.executor;
   const getFormat = () => getRadio('format');
   const getMode = () => getRadio('mode');
   const getRecursive = () => $('recursive').checked;
-  const settingsKey = () => [getLayout(), getFormat(), getRecursive()].join('|');
+  const getVideos = () => $('videos').checked;
+  const settingsKey = () => [getLayout(), getFormat(), getRecursive(), getVideos()].join('|');
 
   // ---- 화면 갱신 -------------------------------------------------------
   function setStatus(text, isError = false) {
@@ -601,9 +711,11 @@ if (typeof module === 'object') module.exports = PS.executor;
       const c = cell(text, 'chip' + (warn ? ' warn' : ''));
       summary.append(c);
     };
-    chip(`사진 ${plan.length.toLocaleString()}장`);
+    const videoCount = plan.filter((item) => PS.dateReader.mediaKind(item.name) === 'video').length;
+    chip(`사진 ${(plan.length - videoCount).toLocaleString()}장`);
+    if (videoCount) chip(`동영상 ${videoCount.toLocaleString()}개`);
     for (const [source, count] of Object.entries(PS.planner.summarize(plan))) {
-      chip(`${source} ${count.toLocaleString()}`, source !== 'EXIF');
+      chip(`${source} ${count.toLocaleString()}`, !PS.dateReader.isReliable(source));
     }
 
     const results = $('results');
@@ -611,7 +723,7 @@ if (typeof module === 'object') module.exports = PS.executor;
     const limit = PS.config.previewRowLimit;
     for (const item of plan.slice(0, limit)) {
       const row = document.createElement('div');
-      row.className = 'row' + (item.source === 'EXIF' ? '' : ' warn');
+      row.className = 'row' + (PS.dateReader.isReliable(item.source) ? '' : ' warn');
       row.append(
         cell([...item.path, item.name].join('/')),
         cell('→', 'arrow'),
@@ -621,7 +733,7 @@ if (typeof module === 'object') module.exports = PS.executor;
       results.append(row);
     }
     if (plan.length > limit) {
-      results.append(cell(`… 외 ${(plan.length - limit).toLocaleString()}장`, 'more'));
+      results.append(cell(`… 외 ${(plan.length - limit).toLocaleString()}개`, 'more'));
     }
   }
 
@@ -662,11 +774,11 @@ if (typeof module === 'object') module.exports = PS.executor;
 
   // ---- 작업 ------------------------------------------------------------
   async function makePlan() {
-    setStatus('사진을 찾는 중…');
+    setStatus('파일을 찾는 중…');
     setProgress(0, 0);
-    const photos = await PS.planner.scanPhotos(state.src, { recursive: getRecursive(), skipDir: state.dest });
+    const photos = await PS.planner.scanPhotos(state.src, { recursive: getRecursive(), videos: getVideos(), skipDir: state.dest });
     if (photos.length === 0) {
-      setStatus('원본 폴더에 사진이 없습니다.', true);
+      setStatus(getVideos() ? '원본 폴더에 사진이나 동영상이 없습니다.' : '원본 폴더에 사진이 없습니다.', true);
       return null;
     }
     const plan = await PS.planner.buildPlan(photos, { layout: getLayout(), format: getFormat() }, (done, total) => {
@@ -718,14 +830,14 @@ if (typeof module === 'object') module.exports = PS.executor;
       state.lastLog = log;
       invalidatePlan(); // 파일이 바뀌었으니 다음 작업 때 다시 읽음
       showErrors(errors);
-      const failText = errors.length ? `, 실패 ${errors.length}장 (위 목록 참고)` : '';
-      setStatus(`완료! ${log.length.toLocaleString()}장 ${verb}${failText}`, errors.length > 0);
+      const failText = errors.length ? `, 실패 ${errors.length}개 (위 목록 참고)` : '';
+      setStatus(`완료! ${log.length.toLocaleString()}개 ${verb}${failText}`, errors.length > 0);
     });
   }
 
   function onUndo() {
     const count = state.lastLog.length;
-    if (!confirm(`마지막 작업(${count.toLocaleString()}장)을 되돌릴까요?`)) return;
+    if (!confirm(`마지막 작업(${count.toLocaleString()}개)을 되돌릴까요?`)) return;
     runTask(async () => {
       const { errors } = await PS.executor.undo(state.lastLog, (done, total) => {
         setProgress(done, total);
@@ -735,7 +847,7 @@ if (typeof module === 'object') module.exports = PS.executor;
       $('summary').replaceChildren();
       $('results').replaceChildren();
       showErrors(errors);
-      setStatus(errors.length ? `되돌리기 완료, 실패 ${errors.length}장` : '되돌리기 완료', errors.length > 0);
+      setStatus(errors.length ? `되돌리기 완료, 실패 ${errors.length}개` : '되돌리기 완료', errors.length > 0);
     });
   }
 
@@ -750,7 +862,7 @@ if (typeof module === 'object') module.exports = PS.executor;
   }
 
   function saveSettings() {
-    const settings = { recursive: getRecursive() };
+    const settings = { recursive: getRecursive(), videos: getVideos() };
     for (const name of SAVED_FIELDS) settings[name] = getRadio(name);
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) { /* 저장 못 해도 동작에는 문제 없음 */ }
   }
@@ -772,6 +884,7 @@ if (typeof module === 'object') module.exports = PS.executor;
     buildRadios('layoutOptions', 'layout', PS.layout.LAYOUTS, saved.layout || 'month');
     buildRadios('formatOptions', 'format', PS.layout.NAME_FORMATS, saved.format);
     if (typeof saved.recursive === 'boolean') $('recursive').checked = saved.recursive;
+    if (typeof saved.videos === 'boolean') $('videos').checked = saved.videos;
   }
 
   function init() {

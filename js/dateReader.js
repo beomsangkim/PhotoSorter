@@ -2,11 +2,21 @@
 // 날짜는 시간대 문제를 피하려고 Date 대신 { year, month, day } 객체로 다룹니다.
 //
 // 새로운 날짜 읽기 방법을 추가하려면 아래 READERS 배열에
-// { name, read: async (file) => 날짜 또는 null } 을 하나 더 넣으면 됩니다.
+// { name, match, reliable, read: async (file) => 날짜 또는 null } 을 하나 더 넣으면 됩니다.
 // 배열 앞에 있는 방법부터 차례로 시도합니다.
 var PS = globalThis.PS || (globalThis.PS = {});
 
 (function () {
+  // 파일 종류: 'photo' | 'video' | null
+  function mediaKind(name) {
+    const dot = name.lastIndexOf('.');
+    if (dot < 0) return null;
+    const ext = name.slice(dot + 1).toLowerCase();
+    if (PS.config.photoExtensions.includes(ext)) return 'photo';
+    if (PS.config.videoExtensions.includes(ext)) return 'video';
+    return null;
+  }
+
   function makeDate(year, month, day) {
     year = Number(year); month = Number(month); day = Number(day);
     if (year < 1900 || year > 2100) return null;
@@ -100,7 +110,85 @@ var PS = globalThis.PS || (globalThis.PS = {});
     return readExifDateFromBytes(new Uint8Array(buf));
   }
 
-  // ---- 2. 파일명 -------------------------------------------------------
+  // ---- 2. 동영상 정보 (MP4, MOV, M4V, 3GP) -----------------------------
+  // 이 형식들은 "상자(box)"가 줄지어 있는 구조입니다. [크기 4바이트][이름 4바이트][내용]
+  // moov 상자 안의 mvhd 상자에 만든 시각이 1904-01-01부터 센 초(UTC)로 들어 있습니다.
+  // 큰 동영상도 상자 머리말만 건너뛰며 찾기 때문에 실제로 읽는 양은 몇 KB입니다.
+  const ISO_VIDEO_EXTENSIONS = ['mp4', 'mov', 'm4v', '3gp'];
+  const SECONDS_1904_TO_1970 = 2082844800;
+  const MOOV_READ_BYTES = 1024 * 1024; // mvhd는 보통 moov 맨 앞에 있음
+
+  function boxType(view, offset) {
+    let s = '';
+    for (let i = 4; i < 8; i++) s += String.fromCharCode(view.getUint8(offset + i));
+    return s;
+  }
+
+  async function readBoxHeader(file, offset) {
+    const view = new DataView(await file.slice(offset, offset + 16).arrayBuffer());
+    if (view.byteLength < 8) return null;
+    let size = view.getUint32(0);
+    let headerSize = 8;
+    if (size === 1) {               // 4GB가 넘는 상자: 크기가 뒤의 8바이트에 있음
+      if (view.byteLength < 16) return null;
+      size = Number(view.getBigUint64(8));
+      headerSize = 16;
+    } else if (size === 0) {        // 파일 끝까지
+      size = file.size - offset;
+    }
+    if (size < headerSize) return null;
+    return { type: boxType(view, 0), size, headerSize };
+  }
+
+  async function findMoov(file) {
+    let offset = 0;
+    for (let n = 0; n < 1000 && offset + 8 <= file.size; n++) {
+      const box = await readBoxHeader(file, offset);
+      if (!box) return null;
+      if (box.type === 'moov') return { start: offset + box.headerSize, size: box.size - box.headerSize };
+      offset += box.size;
+    }
+    return null;
+  }
+
+  // moov 내용(bytes)에서 mvhd의 만든 시각(초)을 꺼냅니다.
+  function readMvhdSeconds(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let offset = 0;
+    while (offset + 8 <= view.byteLength) {
+      const size = view.getUint32(offset);
+      if (size < 8) return null;
+      if (boxType(view, offset) === 'mvhd') {
+        if (offset + 20 > view.byteLength) return null;
+        const version = view.getUint8(offset + 8);
+        return version === 1 ? Number(view.getBigUint64(offset + 12)) : view.getUint32(offset + 12);
+      }
+      offset += size;
+    }
+    return null;
+  }
+
+  // 초 → 이 컴퓨터 시간대 기준 날짜. 0이나 1904/1970년 같은 빈 값은 무시합니다.
+  function videoSecondsToDate(seconds) {
+    if (!seconds) return null;
+    const d = new Date((seconds - SECONDS_1904_TO_1970) * 1000);
+    if (d.getFullYear() < 1990) return null;
+    return makeDate(d.getFullYear(), d.getMonth() + 1, d.getDate());
+  }
+
+  async function readVideoDate(file) {
+    try {
+      const moov = await findMoov(file);
+      if (!moov) return null;
+      const end = moov.start + Math.min(moov.size, MOOV_READ_BYTES);
+      const bytes = new Uint8Array(await file.slice(moov.start, end).arrayBuffer());
+      return videoSecondsToDate(readMvhdSeconds(bytes));
+    } catch (e) {
+      return null; // 깨진 파일은 다음 방법으로
+    }
+  }
+
+  // ---- 3. 파일명 -------------------------------------------------------
   // IMG_20230512_..., 2023-05-12 ..., KakaoTalk_20230512..., Screenshot_2023.05.12 등
   const FILENAME_PATTERNS = [
     // 구분자 있음: 2023-05-12, 2023_05_12, 2023.5.12
@@ -119,7 +207,7 @@ var PS = globalThis.PS || (globalThis.PS = {});
     return null;
   }
 
-  // ---- 3. 파일 수정 시간 -----------------------------------------------
+  // ---- 4. 파일 수정 시간 -----------------------------------------------
   function readModifiedDate(file) {
     if (!file.lastModified) return null;
     const d = new Date(file.lastModified);
@@ -127,22 +215,34 @@ var PS = globalThis.PS || (globalThis.PS = {});
   }
 
   // ---- 읽는 순서 -------------------------------------------------------
+  // match: 이 방법을 쓸 파일인지 (없으면 모든 파일)
+  // reliable: 촬영 시각을 직접 읽는 믿을 만한 방법인지 (아니면 미리보기에 주황색 표시)
+  const isIsoVideo = (file) => ISO_VIDEO_EXTENSIONS.includes(file.name.split('.').pop().toLowerCase());
   const READERS = [
-    { name: 'EXIF', read: readExifDate },
-    { name: '파일명', read: async (file) => readFilenameDate(file.name) },
-    { name: '수정일', read: async (file) => readModifiedDate(file) },
+    { name: 'EXIF',     reliable: true, match: (file) => mediaKind(file.name) === 'photo', read: readExifDate },
+    { name: '영상정보', reliable: true, match: isIsoVideo, read: readVideoDate },
+    { name: '파일명',   read: async (file) => readFilenameDate(file.name) },
+    { name: '수정일',   read: async (file) => readModifiedDate(file) },
   ];
 
-  // 반환값: { date: {year, month, day} | null, source: 'EXIF' | '파일명' | '수정일' | null }
+  function isReliable(source) {
+    return READERS.some((r) => r.name === source && r.reliable);
+  }
+
+  // 반환값: { date: {year, month, day} | null, source: 'EXIF' | '영상정보' | '파일명' | '수정일' | null }
   async function getPhotoDate(file) {
     for (const reader of READERS) {
+      if (reader.match && !reader.match(file)) continue;
       const date = await reader.read(file);
       if (date) return { date, source: reader.name };
     }
     return { date: null, source: null };
   }
 
-  PS.dateReader = { READERS, getPhotoDate, readExifDateFromBytes, readFilenameDate, readModifiedDate, makeDate };
+  PS.dateReader = {
+    READERS, getPhotoDate, isReliable, mediaKind, makeDate,
+    readExifDateFromBytes, readVideoDate, readFilenameDate, readModifiedDate,
+  };
 })();
 
 if (typeof module === 'object') module.exports = PS.dateReader;

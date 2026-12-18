@@ -120,7 +120,52 @@
     ]);
   }
 
-  const api = { FakeDir, FakeFile, makeJpegWithExif };
+  // 테스트용 MP4/MOV: mvhd에 만든 시각(utcMs, 1970 기준 밀리초)을 넣습니다.
+  // version: mvhd 버전(0 = 32비트 시각, 1 = 64비트 시각)
+  // moovFirst: moov가 mdat보다 앞에 있는지 (휴대폰 영상은 보통 뒤에 있음)
+  // largeMdat: mdat 크기를 64비트 형식으로 적을지
+  function makeMp4(utcMs, { version = 0, moovFirst = false, largeMdat = false, mdatBytes = 2000 } = {}) {
+    const seconds = utcMs === 0 ? 0 : Math.floor(utcMs / 1000) + 2082844800;
+    const box = (type, body) => {
+      const out = new Uint8Array(8 + body.length);
+      new DataView(out.buffer).setUint32(0, out.length);
+      for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+      out.set(body, 8);
+      return out;
+    };
+    const ftyp = box('ftyp', new Uint8Array([0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0]));
+
+    const mvhdBody = new Uint8Array(version === 1 ? 112 : 100);
+    const mv = new DataView(mvhdBody.buffer);
+    mv.setUint8(0, version);
+    if (version === 1) {
+      mv.setBigUint64(4, BigInt(seconds));
+      mv.setBigUint64(12, BigInt(seconds));
+    } else {
+      mv.setUint32(4, seconds);
+      mv.setUint32(8, seconds);
+    }
+    const moov = box('moov', box('mvhd', mvhdBody));
+
+    let mdat;
+    if (largeMdat) {
+      mdat = new Uint8Array(16 + mdatBytes);
+      const v = new DataView(mdat.buffer);
+      v.setUint32(0, 1);
+      for (let i = 0; i < 4; i++) mdat[4 + i] = 'mdat'.charCodeAt(i);
+      v.setBigUint64(8, BigInt(mdat.length));
+    } else {
+      mdat = box('mdat', new Uint8Array(mdatBytes));
+    }
+
+    const parts = moovFirst ? [ftyp, moov, mdat] : [ftyp, mdat, moov];
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let offset = 0;
+    for (const p of parts) { out.set(p, offset); offset += p.length; }
+    return out;
+  }
+
+  const api = { FakeDir, FakeFile, makeJpegWithExif, makeMp4 };
   if (typeof module === 'object') module.exports = api;
   else globalThis.FakeFs = api;
 })();

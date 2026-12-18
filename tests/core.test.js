@@ -7,7 +7,7 @@ const dateReader = require('../js/dateReader.js');
 const layout = require('../js/layout.js');
 const planner = require('../js/planner.js');
 const executor = require('../js/executor.js');
-const { FakeDir, makeJpegWithExif } = require('./fakeFs.js');
+const { FakeDir, makeJpegWithExif, makeMp4 } = require('./fakeFs.js');
 
 const MAY_12 = { year: 2023, month: 5, day: 12 };
 
@@ -53,6 +53,59 @@ test('EXIF → 파일명 → 수정일 순서로 시도한다', async () => {
   assert.deepEqual(await dateReader.getPhotoDate(exif), { date: MAY_12, source: 'EXIF' });
   assert.deepEqual(await dateReader.getPhotoDate(byName), { date: { year: 2021, month: 1, day: 1 }, source: '파일명' });
   assert.deepEqual(await dateReader.getPhotoDate(byTime), { date: { year: 2020, month: 1, day: 2 }, source: '수정일' });
+});
+
+// ---- 동영상 -----------------------------------------------------------
+// 정오(UTC)로 잡으면 어느 시간대에서 돌려도 같은 날짜가 나옵니다.
+const NOON_MAY_12 = Date.UTC(2023, 4, 12, 12, 0, 0);
+const videoFile = (bytes, name = 'clip.mp4', lastModified) => new File([bytes], name, { lastModified });
+
+test('동영상 촬영 시각을 읽는다 (moov 위치, mvhd 버전, 64비트 크기)', async () => {
+  const variants = [
+    {},
+    { moovFirst: true },
+    { version: 1 },
+    { largeMdat: true },
+    { mdatBytes: 3 * 1024 * 1024 }, // 큰 영상: moov가 뒤에 있어도 앞부분을 다 읽지 않음
+  ];
+  for (const options of variants) {
+    const date = await dateReader.readVideoDate(videoFile(makeMp4(NOON_MAY_12, options)));
+    assert.deepEqual(date, MAY_12, JSON.stringify(options));
+  }
+});
+
+test('동영상 시각이 비어 있으면 파일명, 그다음 수정일로 넘어간다', async () => {
+  const mtime = new Date(2020, 0, 2).getTime();
+  const empty = makeMp4(0);
+  assert.deepEqual(await dateReader.getPhotoDate(videoFile(empty, 'VID_20221225_120000.mp4', mtime)),
+    { date: { year: 2022, month: 12, day: 25 }, source: '파일명' });
+  assert.deepEqual(await dateReader.getPhotoDate(videoFile(empty, 'clip.mov', mtime)),
+    { date: { year: 2020, month: 1, day: 2 }, source: '수정일' });
+  assert.deepEqual(await dateReader.getPhotoDate(videoFile(new Uint8Array([1, 2, 3]), 'broken.mp4', mtime)),
+    { date: { year: 2020, month: 1, day: 2 }, source: '수정일' });
+});
+
+test('동영상은 영상정보를, 사진은 EXIF를 쓴다', async () => {
+  assert.deepEqual(await dateReader.getPhotoDate(videoFile(makeMp4(NOON_MAY_12), 'a.MOV')), { date: MAY_12, source: '영상정보' });
+  assert.equal(dateReader.isReliable('영상정보'), true);
+  assert.equal(dateReader.isReliable('EXIF'), true);
+  assert.equal(dateReader.isReliable('파일명'), false);
+  assert.equal(dateReader.isReliable(null), false);
+});
+
+test('동영상 포함 옵션', async () => {
+  const src = new FakeDir('src')
+    .addFile('a.jpg', makeJpegWithExif('2023:05:12 10:00:00'))
+    .addFile('b.mp4', makeMp4(NOON_MAY_12))
+    .addFile('c.avi', new Uint8Array(4), new Date(2021, 6, 4).getTime());
+  assert.equal((await planner.scanPhotos(src)).length, 3);
+  assert.equal((await planner.scanPhotos(src, { videos: false })).length, 1);
+
+  const dest = new FakeDir('dest');
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'day', format: 'korean' });
+  assert.deepEqual(planner.summarize(plan), { EXIF: 1, 영상정보: 1, 수정일: 1 });
+  await executor.executePlan(plan, dest, 'copy');
+  assert.deepEqual(dest.listFiles(), ['2021년/7월/4일/c.avi', '2023년/5월/12일/a.jpg', '2023년/5월/12일/b.mp4']);
 });
 
 // ---- 분류 규칙 ---------------------------------------------------------
