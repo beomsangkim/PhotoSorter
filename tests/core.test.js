@@ -384,3 +384,70 @@ test('큰 파일은 끝부분이 다르면 다른 파일로 본다', async () =>
   assert.equal(skipped, 0);
   assert.deepEqual(dest.listFiles(), ['2023/05/a (1).jpg', '2023/05/a.jpg']);
 });
+
+// ---- 기존 폴더 이름 맞추기 ----------------------------------------------
+test('기존 폴더 이름 맞추기: 같은 숫자로 시작하는 폴더를 쓴다', () => {
+  const m = layout.matchFolder;
+  assert.equal(m('1일', ['1일 소풍', '2일']), '1일 소풍');
+  assert.equal(m('1일', ['01일']), '01일');
+  assert.equal(m('10월', ['1월', '10월(가을)', '11월']), '10월(가을)');
+  assert.equal(m('05', ['5 여행']), '5 여행');
+  assert.equal(m('2026년', ['2026 여름']), '2026 여름');
+});
+
+test('기존 폴더 이름 맞추기: 애매하면 새 이름을 쓴다', () => {
+  const m = layout.matchFolder;
+  assert.equal(m('1일', ['1일', '1일 소풍']), '1일', '정확히 같은 이름이 먼저');
+  assert.equal(m('1일', ['1일 소풍', '01일 생일']), '1일', '후보가 둘이면 새로 만듦');
+  assert.equal(m('1일', ['11일', '10일', '21일']), '1일', '다른 숫자');
+  assert.equal(m('2026년', ['2026-10-01 여행', '2026.10']), '2026년', '날짜처럼 이어지는 이름은 아님');
+  assert.equal(m('날짜없음', ['날짜없음 2']), '날짜없음', '숫자가 아닌 이름은 정확히 같을 때만');
+  assert.equal(m('1일', []), '1일');
+});
+
+test('미리보기에서 저장할 폴더의 기존 폴더 이름을 쓴다', async () => {
+  const dest = new FakeDir('dest').addFile('2023년/5월/12일 소풍/old.jpg').addFile('2023년/5월/20일/old.jpg');
+  const src = new FakeDir('src')
+    .addFile('a.jpg', makeJpegWithExif('2023:05:12 10:00:00'))
+    .addFile('b.jpg', makeJpegWithExif('2023:05:20 10:00:00'))
+    .addFile('c.jpg', makeJpegWithExif('2023:06:01 10:00:00'));
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'day', format: 'korean', dest });
+  const where = Object.fromEntries(plan.map((p) => [p.name, p.folders.join('/')]));
+  assert.deepEqual(where, { 'a.jpg': '2023년/5월/12일 소풍', 'b.jpg': '2023년/5월/20일', 'c.jpg': '2023년/6월/1일' });
+  await executor.executePlan(plan, dest, 'copy');
+  assert.ok(dest.listFiles().includes('2023년/5월/12일 소풍/a.jpg'), dest.listFiles().join('\n'));
+});
+
+test('제자리 정리: 이름 붙인 폴더에 있는 사진은 그대로 둔다', async () => {
+  const dir = new FakeDir('photos')
+    .addFile('2023년/5월/12일 소풍/a.jpg', makeJpegWithExif('2023:05:12 10:00:00'))
+    .addFile('new.jpg', makeJpegWithExif('2023:05:12 11:00:00'));
+  const plan = await planner.buildPlan(await planner.scanPhotos(dir), { layout: 'day', format: 'korean', inPlace: true, dest: dir });
+  const byName = Object.fromEntries(plan.map((p) => [p.name, p]));
+  assert.equal(byName['a.jpg'].stay, true);
+  assert.deepEqual(byName['new.jpg'].folders, ['2023년', '5월', '12일 소풍']);
+});
+
+// ---- 멈추기 --------------------------------------------------------------
+test('멈추면 남은 파일은 건드리지 않고, 한 것만 기록한다', async () => {
+  const src = new FakeDir('src');
+  for (let i = 0; i < 40; i++) src.addFile(`IMG_${i}.jpg`, makeJpegWithExif(`2023:05:${String(i % 28 + 1).padStart(2, '0')} 10:00:00`));
+  const dest = new FakeDir('dest');
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'korean' });
+  const stop = new AbortController();
+  const result = await executor.executePlan(plan, dest, 'copy', (done) => { if (done === 5) stop.abort(); }, stop.signal);
+  assert.equal(result.cancelled, true);
+  assert.ok(result.log.length >= 5 && result.log.length < 40, String(result.log.length));
+  assert.equal(dest.listFiles().length, result.log.length);
+  await executor.undo(result.log);
+  assert.deepEqual(dest.listFiles(), []);
+});
+
+test('미리보기도 멈출 수 있다', async () => {
+  const src = new FakeDir('src');
+  for (let i = 0; i < 40; i++) src.addFile(`IMG_${i}.jpg`, makeJpegWithExif('2023:05:12 10:00:00'));
+  const stop = new AbortController();
+  stop.abort();
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'korean' }, undefined, stop.signal);
+  assert.ok(plan === null, "멈췄으면 계획 없음");
+});

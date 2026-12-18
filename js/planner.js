@@ -30,26 +30,64 @@ var PS = globalThis.PS || (globalThis.PS = {});
 
   const samePath = (a, b) => a.length === b.length && a.every((name, i) => name === b[i]);
 
+  // 폴더 경로를 저장할 폴더에 이미 있는 이름에 맞춥니다. (layout.js의 matchFolder)
+  // 경로마다 한 번씩만, 폴더마다 안의 폴더 목록도 한 번씩만 읽습니다. 폴더는 만들지 않습니다.
+  function folderResolver(dest) {
+    const subDirs = new Map(); // 경로 → 그 안의 폴더 이름 목록
+    const resolved = new Map(); // 날짜로 정한 경로 → 실제로 쓸 경로
+    const listDirs = (dir, key) => {
+      if (!subDirs.has(key)) {
+        subDirs.set(key, (async () => {
+          const names = [];
+          for await (const entry of dir.values()) if (entry.kind === 'directory') names.push(entry.name);
+          return names;
+        })());
+      }
+      return subDirs.get(key);
+    };
+    const walk = async (folders) => {
+      const out = [];
+      let dir = dest;
+      for (const name of folders) {
+        if (!dir) { out.push(name); continue; } // 아직 없는 폴더 아래는 그대로
+        const names = await listDirs(dir, out.join('/'));
+        const pick = PS.layout.matchFolder(name, names);
+        out.push(pick);
+        dir = names.includes(pick) ? await dir.getDirectoryHandle(pick) : null;
+      }
+      return out;
+    };
+    return (folders) => {
+      const key = folders.join('/');
+      if (!resolved.has(key)) resolved.set(key, walk(folders));
+      return resolved.get(key);
+    };
+  }
+
   // 계획 한 줄: { handle, parent, path, name, date, source, folders, stay }
-  // options: { layout: 'year' | 'month' | 'day', format: 'korean' | 'number', inPlace }
+  // options: { layout: 'year' | 'month' | 'day', format: 'korean' | 'number', inPlace, dest }
+  // dest: 저장할 폴더. 주면 그 안에 이미 있는 폴더 이름('1일 소풍' 등)에 맞춥니다.
   // inPlace: 원본과 대상이 같은 폴더일 때 true. 이미 맞는 자리에 있는 파일은 stay = true로 두고 건드리지 않습니다.
-  async function buildPlan(photos, { layout, format, inPlace = false }, onProgress = () => {}) {
+  // signal로 멈추면 null을 돌려줍니다.
+  async function buildPlan(photos, { layout, format, inPlace = false, dest = null }, onProgress = () => {}, signal) {
     const plan = new Array(photos.length);
+    const resolve = dest ? folderResolver(dest) : null;
     let done = 0;
     await PS.runPool(photos, 8, async (photo, i) => {
       const name = photo.handle.name;
       try {
         const file = await photo.handle.getFile();
         const { date, source } = await PS.dateReader.getPhotoDate(file);
-        const folders = PS.layout.folderFor(date, layout, format);
+        let folders = PS.layout.folderFor(date, layout, format);
+        if (resolve) folders = await resolve(folders);
         plan[i] = { ...photo, name, date, source, folders, stay: inPlace && samePath(photo.path, folders) };
       } catch (e) {
         // 클라우드에만 있는 파일이나 도중에 지워진 파일 등. 이 파일만 빼고 계속합니다.
         plan[i] = { ...photo, name, date: null, source: null, folders: [], error: e.message };
       }
       onProgress(++done, photos.length);
-    });
-    return plan;
+    }, signal);
+    return signal && signal.aborted ? null : plan;
   }
 
   // 날짜를 어떤 방법으로 알아냈는지 개수를 셉니다. 예) { EXIF: 900, 수정일: 12 }

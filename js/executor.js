@@ -103,8 +103,9 @@ var PS = globalThis.PS || (globalThis.PS = {});
   // mode: 'copy' | 'move'
   // stay가 true인 항목(이미 맞는 자리에 있는 파일)은 건너뜁니다.
   // 저장할 곳에 같은 파일이 이미 있으면 건너뛰고 원본은 그대로 둡니다.
-  // 반환값: { log, errors, stayed, skipped }
-  async function executePlan(plan, destRoot, mode, onProgress = () => {}) {
+  // signal로 멈추면 남은 파일은 건드리지 않습니다. 그때까지 한 것은 log에 남아 되돌릴 수 있습니다.
+  // 반환값: { log, errors, stayed, skipped, cancelled }
+  async function executePlan(plan, destRoot, mode, onProgress = () => {}, signal) {
     const log = [];
     const errors = [];
     let stayed = 0;
@@ -159,8 +160,8 @@ var PS = globalThis.PS || (globalThis.PS = {});
         }
       }
       onProgress(++done, plan.length);
-    });
-    return { log, errors, stayed, skipped };
+    }, signal);
+    return { log, errors, stayed, skipped, cancelled: !!(signal && signal.aborted) };
   }
 
   // 마지막 작업을 거꾸로 되돌립니다.

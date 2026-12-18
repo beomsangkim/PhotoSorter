@@ -33,7 +33,21 @@ var PS = globalThis.PS || (globalThis.PS = {});
     return parts.slice(0, layout.depth);
   }
 
-  PS.layout = { LAYOUTS, NAME_FORMATS, UNKNOWN_FOLDER, folderFor };
+  // 저장할 폴더에 이미 있는 폴더 이름에 맞춥니다.
+  // '1일'이 없고 '1일 소풍'이나 '01일'이 하나만 있으면 그 폴더를 씁니다.
+  // 같은 이름이 있거나, 후보가 없거나 여럿이면 원래 이름(target)을 씁니다.
+  // '2026-10-01 여행'처럼 숫자가 이어지는 이름은 연도 폴더로 보지 않습니다.
+  function matchFolder(target, names) {
+    const want = /^0*(\d+)/.exec(target);
+    if (!want || names.includes(target)) return target;
+    const found = names.filter((name) => {
+      const m = /^0*(\d+)(.*)$/.exec(name);
+      return m && m[1] === want[1] && !/^[-._]?\d/.test(m[2]);
+    });
+    return found.length === 1 ? found[0] : target;
+  }
+
+  PS.layout = { LAYOUTS, NAME_FORMATS, UNKNOWN_FOLDER, folderFor, matchFolder };
 })();
 
 if (typeof module === 'object') module.exports = PS.layout;

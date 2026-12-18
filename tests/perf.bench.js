@@ -42,12 +42,12 @@ server.listen(0, '127.0.0.1', async () => {
         await w.close();
       }
       const t0 = performance.now();
-      const plan = await PS.planner.buildPlan(await PS.planner.scanPhotos(src), { layout: 'day', format: 'korean' });
+      const plan = await PS.planner.buildPlan(await PS.planner.scanPhotos(src), { layout: 'day', format: 'korean', dest });
       const t1 = performance.now();
       await PS.executor.executePlan(plan, dest, 'copy');
       const t2 = performance.now();
       // 같은 사진을 한 번 더 넣기: 전부 중복이라 건너뛰어야 함
-      const again = await PS.planner.buildPlan(await PS.planner.scanPhotos(src), { layout: 'day', format: 'korean' });
+      const again = await PS.planner.buildPlan(await PS.planner.scanPhotos(src), { layout: 'day', format: 'korean', dest });
       const t3 = performance.now();
       const { skipped } = await PS.executor.executePlan(again, dest, 'copy');
       if (skipped !== N) throw new Error(`중복 ${skipped}/${N}`);

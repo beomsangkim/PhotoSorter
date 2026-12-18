@@ -2,6 +2,8 @@
 // 미리보기 → 정리 → 되돌리기를 실제로 클릭해 봅니다.
 // 실행: node build.js && node tests/ui.e2e.js [스크린샷 폴더]
 const path = require('path');
+const fs = require('fs');
+const http = require('http');
 const assert = require('assert/strict');
 const { chromium } = require('playwright');
 
@@ -92,6 +94,8 @@ const shotDir = process.argv[2];
   await page.close();
 
   await testSameFolder(browser);
+  await testCancel(browser);
+  await testFolderMemory(browser);
   await testAccessibility(browser);
   await browser.close();
   console.log('UI 테스트 통과');
@@ -156,4 +160,116 @@ async function testAccessibility(browser) {
   await has('list', '결과 목록');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, '320px 가로 스크롤');
   await page.close();
+}
+
+// 멈추기: 정리하는 중에만 버튼이 보이고, 누르면 남은 파일은 그대로 두고 멈춘다. 한 것은 되돌릴 수 있다.
+async function testCancel(browser) {
+  const page = await browser.newPage();
+  page.on('pageerror', (e) => { throw e; });
+  page.on('dialog', (d) => d.accept());
+  await page.addInitScript({ path: path.join(__dirname, 'fakeFs.js') });
+  await page.addInitScript(() => {
+    const { FakeDir, makeJpegWithExif } = globalThis.FakeFs;
+    const src = new FakeDir('src');
+    for (let i = 0; i < 200; i++) src.addFile(`IMG_${i}.jpg`, makeJpegWithExif('2023:05:12 10:00:00'));
+    // 파일 읽기를 느리게 해서 멈추기 버튼을 누를 틈을 만듦
+    const proto = Object.getPrototypeOf(src.entries.get('IMG_0.jpg'));
+    const getFile = proto.getFile;
+    proto.getFile = async function () { await new Promise((r) => setTimeout(r, globalThis.__slow || 0)); return getFile.call(this); };
+    const dest = new FakeDir('dest');
+    globalThis.__fs = { src, dest };
+    const queue = [src, dest];
+    window.showDirectoryPicker = async () => queue.shift();
+  });
+  await page.goto(html);
+  const status = () => page.textContent('#status');
+  await page.click('#pickSrc');
+  await page.click('#pickDest');
+  assert.equal(await page.isVisible('#cancel'), false, '쉬는 중에는 멈추기 버튼이 없음');
+
+  // 미리보기 멈추기
+  await page.evaluate(() => { globalThis.__slow = 20; });
+  await page.click('#preview');
+  await page.waitForSelector('#cancel', { state: 'visible' });
+  await page.click('#cancel');
+  await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('멈췄어요'));
+  assert.equal(await status(), '멈췄어요. 아직 아무 파일도 옮기지 않았어요.');
+  assert.equal(await page.isVisible('#cancel'), false);
+
+  // 정리 멈추기
+  await page.evaluate(() => { globalThis.__slow = 0; });
+  await page.click('#preview');
+  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('이렇게 정리돼요'));
+  await page.evaluate(() => { globalThis.__slow = 20; });
+  await page.click('#run');
+  await page.waitForFunction(() => /복사하는 중… [1-9]/.test(document.querySelector('#status').textContent));
+  await page.click('#cancel');
+  await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('멈췄어요.'));
+  const copied = await page.evaluate(() => globalThis.__fs.dest.listFiles().length);
+  assert.ok(copied > 0 && copied < 200, `멈출 때까지 ${copied}개`);
+  assert.equal(await status(), `멈췄어요. ${copied}개 복사했어요.`);
+  assert.equal(await page.isDisabled('#undo'), false);
+  await page.evaluate(() => { globalThis.__slow = 0; });
+  await page.click('#undo');
+  await page.waitForFunction(() => document.querySelector('#status').textContent === '되돌렸어요.');
+  assert.deepEqual(await page.evaluate(() => globalThis.__fs.dest.listFiles()), []);
+  await page.close();
+}
+
+// 폴더 기억: 고른 폴더를 다시 열어도 그대로 보여 주고 바로 쓸 수 있다.
+// 진짜 폴더 핸들이 필요해서 브라우저 내장 파일 시스템(OPFS)을 씁니다. OPFS는 file://에서 안 되어 잠깐 웹서버를 띄웁니다.
+async function testFolderMemory(browser) {
+  const dist = path.join(__dirname, '..', 'dist');
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    fs.createReadStream(path.join(dist, 'photo_sorter.html')).pipe(res);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.on('pageerror', (e) => { throw e; });
+  await page.addInitScript({ path: path.join(__dirname, 'fakeFs.js') });
+  await page.addInitScript(() => {
+    window.showDirectoryPicker = async ({ id }) => {
+      const root = await navigator.storage.getDirectory();
+      return root.getDirectoryHandle(id === 'src' ? '가져올곳' : '저장할곳', { create: true });
+    };
+  });
+  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const src = await root.getDirectoryHandle('가져올곳', { create: true });
+    const w = await (await src.getFileHandle('IMG_1.jpg', { create: true })).createWritable();
+    await w.write(FakeFs.makeJpegWithExif('2023:05:12 10:00:00'));
+    await w.close();
+  });
+  await page.click('#pickSrc');
+  await page.click('#pickDest');
+  await page.waitForTimeout(300); // 저장이 끝날 틈
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('지난번에 고른 폴더'));
+  assert.equal(await page.textContent('#srcName'), '가져올곳');
+  assert.equal(await page.textContent('#destName'), '저장할곳');
+  await page.click('#run');
+  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('복사했어요'));
+  assert.equal(await page.textContent('#status'), '1개 복사했어요.');
+  await context.close();
+  server.close();
+
+  // 실제로는 파일을 더블클릭해서(file://) 쓰므로, 거기서도 브라우저 저장소가 되는지 확인
+  const filePage = await browser.newPage();
+  await filePage.goto(html);
+  const stored = await filePage.evaluate(() => new Promise((resolve) => {
+    const open = indexedDB.open('photoSorter', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('folders');
+    open.onerror = () => resolve('열기 실패');
+    open.onsuccess = () => {
+      const tx = open.result.transaction('folders', 'readwrite');
+      tx.objectStore('folders').put({ ok: 1 }, 'probe');
+      tx.oncomplete = () => resolve('ok');
+      tx.onerror = () => resolve('쓰기 실패');
+    };
+  }));
+  assert.equal(stored, 'ok', 'file://에서 IndexedDB');
+  await filePage.close();
 }

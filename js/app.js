@@ -10,6 +10,7 @@
     lastLog: null,  // 되돌리기용 기록
     same: false,    // 가져올 폴더와 저장할 폴더가 같은지 (제자리 정리)
     busy: false,
+    stop: null,     // 멈추기 버튼용 AbortController (멈출 수 있는 작업 중에만)
   };
 
   // ---- 설정 읽기 -------------------------------------------------------
@@ -53,6 +54,8 @@
     $('pickSrc').disabled = state.busy;
     $('pickDest').disabled = state.busy;
     $('undo').disabled = state.busy || !state.lastLog || state.lastLog.length === 0;
+    $('cancel').hidden = !state.stop;
+    $('cancel').disabled = !!state.stop && state.stop.signal.aborted;
   }
 
   function cell(text, className) {
@@ -139,13 +142,18 @@
   }
 
   // ---- 폴더 선택 -------------------------------------------------------
+  function setFolder(which, handle) {
+    state[which] = handle;
+    const label = $(which + 'Name');
+    label.textContent = handle.name;
+    label.classList.remove('empty');
+  }
+
   async function pickFolder(which) {
     try {
       const handle = await window.showDirectoryPicker({ id: which, mode: which === 'dest' ? 'readwrite' : 'read' });
-      state[which] = handle;
-      const label = $(which + 'Name');
-      label.textContent = handle.name;
-      label.classList.remove('empty');
+      setFolder(which, handle);
+      saveFolder(which, handle);
       await updateSameFolder();
       invalidatePlan();
       if (state.same) setStatus('같은 폴더 안에서 정리해요. 이미 맞는 자리에 있는 파일은 건드리지 않아요.');
@@ -153,6 +161,46 @@
     } catch (e) {
       if (e.name !== 'AbortError') setStatus('폴더를 열지 못했어요. ' + e.message, true);
     }
+  }
+
+  // ---- 폴더 기억 (IndexedDB) -------------------------------------------
+  // 고른 폴더를 브라우저에 기억해 두고 다음에 열 때 다시 씁니다.
+  // 다시 열었을 때는 브라우저가 접근을 한 번 더 묻습니다. 저장이 안 돼도 동작에는 문제 없습니다.
+  function folderStore(mode, use) {
+    return new Promise((resolve, reject) => {
+      const open = indexedDB.open('photoSorter', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('folders');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const request = use(open.result.transaction('folders', mode).objectStore('folders'));
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      };
+    });
+  }
+
+  const isRealFolder = (handle) => window.FileSystemHandle && handle instanceof FileSystemHandle;
+
+  function saveFolder(which, handle) {
+    if (isRealFolder(handle)) folderStore('readwrite', (store) => store.put(handle, which)).catch(() => {});
+  }
+
+  async function loadFolders() {
+    try {
+      let found = false;
+      for (const which of ['src', 'dest']) {
+        const handle = await folderStore('readonly', (store) => store.get(which));
+        // 불러오는 사이에 사용자가 직접 고른 폴더는 덮어쓰지 않음
+        if (isRealFolder(handle) && !state[which]) {
+          setFolder(which, handle);
+          found = true;
+        }
+      }
+      if (!found) return;
+      await updateSameFolder();
+      refreshButtons();
+      setStatus('지난번에 고른 폴더예요. 다른 폴더를 쓰려면 고르기를 누르세요.');
+    } catch (e) { /* 기억한 폴더가 없거나 지워졌음. 새로 고르면 됨 */ }
   }
 
   function invalidatePlan() {
@@ -166,12 +214,30 @@
     return (await handle.requestPermission({ mode })) === 'granted';
   }
 
+  // 필요한 권한을 차례로 묻습니다. needs: [[핸들, 'read' | 'readwrite', 거절됐을 때 문구], ...]
+  // 브라우저가 한 번 클릭에 허락 창을 하나만 띄울 때가 있어서, 못 띄우면 다시 눌러 달라고 합니다.
+  async function allow(needs) {
+    for (const [handle, mode, refused] of needs) {
+      try {
+        if (await ensurePermission(handle, mode)) continue;
+        setStatus(refused, true);
+      } catch (e) {
+        setStatus('허락 창을 띄우지 못했어요. 버튼을 한 번 더 눌러 주세요.', true);
+      }
+      return false;
+    }
+    return true;
+  }
+
+  const SRC_REFUSED = '가져올 폴더를 읽을 수 있게 허용해 주세요.';
+  const DEST_REFUSED = '저장할 폴더에 쓰기를 허용해 주세요.';
+
   // ---- 작업 ------------------------------------------------------------
-  async function makePlan() {
+  async function makePlan(signal) {
     // 설정은 시작할 때 한 번만 읽습니다. 도중에 바꿔도 이번 계획에는 섞이지 않습니다.
     const key = settingsKey();
     const videos = getVideos();
-    const options = { layout: getLayout(), format: getFormat(), inPlace: state.same };
+    const options = { layout: getLayout(), format: getFormat(), inPlace: state.same, dest: state.dest };
     setStatus('파일 찾는 중…');
     setProgress(0, 0);
     const photos = await PS.planner.scanPhotos(state.src, { recursive: getRecursive(), videos, skipDir: state.dest });
@@ -179,54 +245,62 @@
       setStatus(videos ? '가져올 폴더에 사진이나 동영상이 없어요.' : '가져올 폴더에 사진이 없어요.', true);
       return null;
     }
-    const plan = await PS.planner.buildPlan(photos, options, reporter('날짜 읽는 중…'));
+    const plan = await PS.planner.buildPlan(photos, options, reporter('날짜 읽는 중…'), signal);
+    if (!plan) {
+      setStatus('멈췄어요. 아직 아무 파일도 옮기지 않았어요.');
+      return null;
+    }
     state.plan = plan;
     state.planKey = key;
     showPlan(plan);
     return plan;
   }
 
-  async function runTask(task) {
+  // cancellable이면 작업 중에 멈추기 버튼을 보여 주고, task에 AbortSignal을 넘깁니다.
+  async function runTask(task, cancellable = false) {
     state.busy = true;
+    if (cancellable) state.stop = new AbortController();
     $('results').setAttribute('aria-busy', 'true');
     refreshButtons();
     try {
-      await task();
+      await task(state.stop && state.stop.signal);
     } catch (e) {
       setStatus('문제가 생겼어요. ' + e.message, true);
     } finally {
       state.busy = false;
+      state.stop = null;
       $('results').removeAttribute('aria-busy');
       refreshButtons();
     }
   }
 
   function onPreview() {
-    runTask(async () => {
-      const plan = await makePlan();
+    runTask(async (signal) => {
+      if (!await allow([[state.src, 'read', SRC_REFUSED], [state.dest, 'readwrite', DEST_REFUSED]])) return;
+      const plan = await makePlan(signal);
       if (!plan) return;
       // 복사하거나 다른 드라이브로 옮기면 파일의 수정한 날짜가 오늘로 바뀝니다.
       const byMtime = plan.filter((item) => item.source === '수정일').length;
       setStatus('이렇게 정리돼요. 아직 아무 파일도 옮기지 않았어요.' +
         (byMtime ? ` ${n(byMtime)}개는 수정한 날짜로 정했는데, 복사하면 그 날짜가 오늘로 바뀌어요.` : ''));
-    });
+    }, true);
   }
 
   function onRun() {
-    runTask(async () => {
+    runTask(async (signal) => {
       const mode = getMode();
-      // 브라우저는 클릭 한 번에 허락 창을 하나만 띄워 줍니다. 저장할 폴더는 고를 때 이미 허용됐으니,
-      // 이동할 때 필요한 가져올 폴더 권한을 먼저 묻습니다.
-      if (mode === 'move' && !await ensurePermission(state.src, 'readwrite')) {
-        return setStatus('이동하려면 가져올 폴더에도 쓰기를 허용해 주세요.', true);
-      }
-      if (!await ensurePermission(state.dest, 'readwrite')) return setStatus('저장할 폴더에 쓰기를 허용해 주세요.', true);
+      // 가져올 폴더 권한을 먼저 묻습니다. 이동할 때는 원본을 지워야 해서 쓰기 권한도 필요합니다.
+      const ok = await allow([
+        mode === 'move' ? [state.src, 'readwrite', '이동하려면 가져올 폴더에도 쓰기를 허용해 주세요.'] : [state.src, 'read', SRC_REFUSED],
+        [state.dest, 'readwrite', DEST_REFUSED],
+      ]);
+      if (!ok) return;
 
-      const plan = state.plan && state.planKey === settingsKey() ? state.plan : await makePlan();
+      const plan = state.plan && state.planKey === settingsKey() ? state.plan : await makePlan(signal);
       if (!plan) return;
 
-      const { log, errors, stayed, skipped } = await PS.executor.executePlan(plan, state.dest, mode,
-        reporter(mode === 'move' ? '옮기는 중…' : '복사하는 중…'));
+      const { log, errors, stayed, skipped, cancelled } = await PS.executor.executePlan(plan, state.dest, mode,
+        reporter(mode === 'move' ? '옮기는 중…' : '복사하는 중…'), signal);
       state.lastLog = log;
       invalidatePlan(); // 파일이 바뀌었으니 다음 작업 때 다시 읽음
       showErrors(errors);
@@ -236,12 +310,20 @@
       showEmptyDirs(emptyDirs);
 
       const parts = [log.length ? `${n(log.length)}개 ${mode === 'move' ? '옮겼어요' : '복사했어요'}.` : '새로 정리할 파일이 없어요.'];
+      if (cancelled) parts.unshift('멈췄어요.');
       if (stayed) parts.push(`${n(stayed)}개는 이미 제자리라 그대로 뒀어요.`);
       if (skipped) parts.push(`${n(skipped)}개는 같은 파일이 이미 있어서 건너뛰었어요.`);
       if (errors.length) parts.push(`${n(errors.length)}개는 실패했어요.`);
       if (emptyDirs.length) parts.push(`빈 폴더 ${n(emptyDirs.length)}개가 남아 있어요.`);
       setStatus(parts.join(' '), errors.length > 0);
-    });
+    }, true);
+  }
+
+  function onCancel() {
+    if (!state.stop) return;
+    state.stop.abort();
+    refreshButtons();
+    setStatus('멈추는 중… 지금 처리하던 파일까지만 마칠게요.');
   }
 
   function onUndo() {
@@ -309,11 +391,13 @@
     $('preview').onclick = onPreview;
     $('run').onclick = onRun;
     $('undo').onclick = onUndo;
+    $('cancel').onclick = onCancel;
     document.querySelectorAll('.options input').forEach((el) => el.addEventListener('change', () => {
       saveSettings();
       if (state.plan && state.planKey !== settingsKey()) setStatus('설정을 바꿨어요. 정리할 때 새 설정으로 다시 계산해요.');
     }));
     refreshButtons();
+    loadFolders();
   }
 
   init();

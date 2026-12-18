@@ -14,10 +14,11 @@ PS.config = {
 };
 
 // items를 count개씩 동시에 처리합니다. 파일을 하나씩 기다리는 것보다 빠릅니다.
-PS.runPool = async function (items, count, task) {
+// signal(AbortSignal)이 멈추라고 하면 새 항목을 더 꺼내지 않습니다. 처리 중인 항목은 끝까지 합니다.
+PS.runPool = async function (items, count, task, signal) {
   let next = 0;
   const worker = async () => {
-    while (next < items.length) {
+    while (next < items.length && !(signal && signal.aborted)) {
       const i = next++;
       await task(items[i], i);
     }
