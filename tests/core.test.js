@@ -7,7 +7,7 @@ const dateReader = require('../js/dateReader.js');
 const layout = require('../js/layout.js');
 const planner = require('../js/planner.js');
 const executor = require('../js/executor.js');
-const { FakeDir, makeJpegWithExif, makeMp4 } = require('./fakeFs.js');
+const { FakeDir, makeExifTiff, makeJpegWithExif, makeMp4 } = require('./fakeFs.js');
 
 const MAY_12 = { year: 2023, month: 5, day: 12 };
 
@@ -515,4 +515,38 @@ test('파일명 날짜: 시분초 뒤에 밀리초가 붙어도 읽는다', () =
   assert.deepEqual(dateReader.readFilenameDate('20230512143000123.jpg'), MAY_12);
   assert.deepEqual(dateReader.readFilenameDate('IMG_20230512143000.jpg'), MAY_12);
   assert.equal(dateReader.readFilenameDate('2023051214300012345.jpg'), null, '숫자가 너무 길면 날짜로 보지 않음');
+});
+
+// ---- RAW 파일 ------------------------------------------------------------
+test('RAW 파일도 정리 대상이다', () => {
+  for (const ext of ['dng', 'cr2', 'cr3', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'pef', 'srw', 'raf', 'orf', 'rw2', 'rwl', '3fr', 'erf', 'kdc', 'dcr']) {
+    assert.equal(dateReader.mediaKind('a.' + ext.toUpperCase()), 'photo', ext);
+  }
+});
+
+test('RAW 파일에서 찍은 날짜를 읽는다', async () => {
+  const ascii = (s) => [...s].map((c) => c.charCodeAt(0));
+  const box = (type, ...parts) => {
+    const body = parts.flatMap((p) => [...p]);
+    const size = 8 + body.length;
+    return [size >>> 24, (size >> 16) & 255, (size >> 8) & 255, size & 255, ...ascii(type), ...body];
+  };
+  const tiff = makeExifTiff('2023:05:12 10:00:00');
+  const withMagic = (b2, b3) => { const t = tiff.slice(); t[2] = b2; t[3] = b3; return t; };
+  const raf = new Uint8Array(0x200 + 200);
+  raf.set(ascii('FUJIFILMCCD-RAW 0201FF383501'));
+  raf.set(makeJpegWithExif('2023:05:12 10:00:00'), 0x200);
+  const cr3 = new Uint8Array([
+    ...box('ftyp', ascii('crx '), [0, 0, 0, 1], ascii('crx isom')),
+    ...box('moov', box('uuid', new Uint8Array(16), box('CMT1', makeExifTiff('2020:01:01 00:00:00', true).slice(0, 8)),
+      box('CMT2', makeExifTiff('2023:05:12 10:00:00', true, true)))),
+  ]);
+  const files = {
+    'a.nef': tiff, 'a.cr2': tiff, 'a.arw': makeExifTiff('2023:05:12 10:00:00', false),
+    'a.orf': withMagic(0x52, 0x4f), 'a.rw2': withMagic(0x55, 0x00), 'a.raf': raf, 'a.cr3': cr3,
+  };
+  for (const [name, bytes] of Object.entries(files)) {
+    const { date, source } = await dateReader.getPhotoDate(new File([bytes], name));
+    assert.deepEqual({ date, source }, { date: MAY_12, source: 'EXIF' }, name);
+  }
 });

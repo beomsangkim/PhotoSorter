@@ -36,20 +36,24 @@ var PS = globalThis.PS || (globalThis.PS = {});
   const TAG_DATETIME_ORIGINAL = 0x9003; // Exif IFD: 촬영 날짜
   const TAG_DATETIME_DIGITIZED = 0x9004;
 
+  // TIFF 시작 표시: "II*\0"(리틀 엔디언), "MM\0*"(빅 엔디언).
+  // 올림푸스 ORF는 "IIRO"·"IIRS"·"MMOR", 파나소닉 RW2·라이카 RWL은 "IIU\0"으로 시작하지만 구조는 같습니다.
+  function isTiff(b, t) {
+    const x = b[t + 2], y = b[t + 3];
+    if (b[t] === 0x49 && b[t + 1] === 0x49) return (x === 0x2a && y === 0) || (x === 0x52 && (y === 0x4f || y === 0x53)) || (x === 0x55 && y === 0);
+    if (b[t] === 0x4d && b[t + 1] === 0x4d) return (x === 0 && y === 0x2a) || (x === 0x4f && y === 0x52);
+    return false;
+  }
+
   function findExifHeader(bytes) {
-    // "Exif\0\0" 다음에 "II*\0" 또는 "MM\0*" 가 오는 위치를 찾습니다.
+    // DNG, NEF, CR2 같은 RAW와 TIFF는 파일 자체가 TIFF 구조입니다.
+    if (isTiff(bytes, 0)) return 0;
+    // JPEG·HEIC·RAF: "Exif\0\0" 다음, 캐논 CR3: "CMT2" 상자 다음에 TIFF가 옵니다.
     for (let i = 0; i + 10 < bytes.length; i++) {
       if (bytes[i] === 0x45 && bytes[i + 1] === 0x78 && bytes[i + 2] === 0x69 && bytes[i + 3] === 0x66 &&
-          bytes[i + 4] === 0 && bytes[i + 5] === 0) {
-        const t = i + 6;
-        const le = bytes[t] === 0x49 && bytes[t + 1] === 0x49 && bytes[t + 2] === 0x2a && bytes[t + 3] === 0;
-        const be = bytes[t] === 0x4d && bytes[t + 1] === 0x4d && bytes[t + 2] === 0 && bytes[t + 3] === 0x2a;
-        if (le || be) return t;
-      }
+          bytes[i + 4] === 0 && bytes[i + 5] === 0 && isTiff(bytes, i + 6)) return i + 6;
+      if (bytes[i] === 0x43 && bytes[i + 1] === 0x4d && bytes[i + 2] === 0x54 && bytes[i + 3] === 0x32 && isTiff(bytes, i + 4)) return i + 4;
     }
-    // DNG/TIFF 파일은 파일 자체가 TIFF 구조입니다.
-    if ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a) ||
-        (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[3] === 0x2a)) return 0;
     return -1;
   }
 
@@ -97,7 +101,7 @@ var PS = globalThis.PS || (globalThis.PS = {});
         const exif = readIfd(view, tiff, tiff + view.getUint32(ifd0[TAG_EXIF_IFD].valueOffset, little), little);
         candidates.push(exif[TAG_DATETIME_ORIGINAL], exif[TAG_DATETIME_DIGITIZED]);
       }
-      candidates.push(ifd0[TAG_DATETIME]);
+      candidates.push(ifd0[TAG_DATETIME_ORIGINAL], ifd0[TAG_DATETIME]); // CR3의 CMT2는 IFD0에 바로 있음
       for (const tag of candidates) {
         const date = parseExifDateString(readAscii(view, tiff, tag, little));
         if (date) return date;
@@ -110,7 +114,8 @@ var PS = globalThis.PS || (globalThis.PS = {});
 
   // 형식별로 앞부분을 얼마나 읽을지. 여기 없는 형식(png, gif, bmp)은 EXIF를 찾지 않습니다.
   // JPEG의 EXIF(APP1)는 규격상 64KB를 넘지 않고 파일 맨 앞쪽에 있습니다.
-  const EXIF_READ_BYTES = { jpg: 128 * 1024, jpeg: 128 * 1024, heic: 256 * 1024, heif: 256 * 1024, webp: 256 * 1024, tif: 256 * 1024, tiff: 256 * 1024, dng: 256 * 1024 };
+  const EXIF_READ_BYTES = { jpg: 128 * 1024, jpeg: 128 * 1024, heic: 256 * 1024, heif: 256 * 1024, webp: 256 * 1024, tif: 256 * 1024, tiff: 256 * 1024 };
+  for (const ext of PS.config.rawExtensions) EXIF_READ_BYTES[ext] = 256 * 1024;
   // HEIC와 WebP는 EXIF가 파일 뒤쪽에 있을 수 있어서, 앞에서 못 찾으면 파일 전체를 봅니다.
   const EXIF_ANYWHERE = ['heic', 'heif', 'webp'];
   const FULL_SCAN_MAX = 64 * 1024 * 1024;

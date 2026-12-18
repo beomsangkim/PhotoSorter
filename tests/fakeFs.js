@@ -99,7 +99,9 @@
   }
 
   // 테스트용 JPEG: EXIF DateTimeOriginal에 dateString("2023:05:12 14:30:00")을 넣습니다.
-  function makeJpegWithExif(dateString, littleEndian = true) {
+  // 촬영 날짜가 든 TIFF 구조 (EXIF의 본체이자, DNG·NEF 같은 RAW 파일의 형태)
+  // flat: 촬영 날짜를 Exif IFD 대신 IFD0에 바로 둠 (캐논 CR3의 CMT2 상자)
+  function makeExifTiff(dateString, littleEndian = true, flat = false) {
     const str = dateString + '\0'; // 20바이트
     const tiff = new ArrayBuffer(8 + 18 + 18 + str.length);
     const v = new DataView(tiff);
@@ -107,7 +109,7 @@
     // TIFF 헤더
     v.setUint16(0, le ? 0x4949 : 0x4d4d);
     v.setUint16(2, 42, le);
-    v.setUint32(4, 8, le);
+    v.setUint32(4, flat ? 26 : 8, le);
     // IFD0: 항목 1개 (ExifIFD 포인터)
     v.setUint16(8, 1, le);
     v.setUint16(10, 0x8769, le); v.setUint16(12, 4, le); v.setUint32(14, 1, le); v.setUint32(18, 26, le);
@@ -117,13 +119,17 @@
     v.setUint16(28, 0x9003, le); v.setUint16(30, 2, le); v.setUint32(32, str.length, le); v.setUint32(36, 44, le);
     v.setUint32(40, 0, le);
     for (let i = 0; i < str.length; i++) v.setUint8(44 + i, str.charCodeAt(i));
+    return new Uint8Array(tiff);
+  }
 
+  function makeJpegWithExif(dateString, littleEndian = true) {
+    const tiff = makeExifTiff(dateString, littleEndian);
     const exifHeader = [0x45, 0x78, 0x69, 0x66, 0, 0];
     const segLen = 2 + exifHeader.length + tiff.byteLength;
     return new Uint8Array([
       0xff, 0xd8,                                   // SOI
       0xff, 0xe1, segLen >> 8, segLen & 0xff,       // APP1
-      ...exifHeader, ...new Uint8Array(tiff),
+      ...exifHeader, ...tiff,
       0xff, 0xd9,                                   // EOI
     ]);
   }
@@ -173,7 +179,7 @@
     return out;
   }
 
-  const api = { FakeDir, FakeFile, makeJpegWithExif, makeMp4 };
+  const api = { FakeDir, FakeFile, makeExifTiff, makeJpegWithExif, makeMp4 };
   if (typeof module === 'object') module.exports = api;
   else globalThis.FakeFs = api;
 })();

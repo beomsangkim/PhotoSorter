@@ -1,9 +1,15 @@
 // 설정값. 지원 확장자나 읽기 범위를 바꿀 때는 이 파일만 고치면 됩니다.
 var PS = globalThis.PS || (globalThis.PS = {});
 
+// 카메라 RAW 파일. 찍은 날짜는 dateReader.js가 읽습니다.
+// DNG(공통), CR2·CR3(캐논), NEF·NRW(니콘), ARW·SRF·SR2(소니), PEF(펜탁스), SRW(삼성), RAF(후지),
+// ORF(올림푸스), RW2(파나소닉), RWL(라이카), 3FR(핫셀블라드), ERF(엡손), KDC·DCR(코닥)
+const RAW_EXTENSIONS = ['dng', 'cr2', 'cr3', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'pef', 'srw', 'raf', 'orf', 'rw2', 'rwl', '3fr', 'erf', 'kdc', 'dcr'];
+
 PS.config = {
   // 분류 대상 확장자 (소문자, 점 없이)
-  photoExtensions: ['jpg', 'jpeg', 'png', 'heic', 'heif', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'dng'],
+  photoExtensions: ['jpg', 'jpeg', 'png', 'heic', 'heif', 'webp', 'gif', 'bmp', 'tif', 'tiff', ...RAW_EXTENSIONS],
+  rawExtensions: RAW_EXTENSIONS,
 
   // 동영상 확장자. mp4/mov/m4v/3gp는 파일 안의 촬영 시각을 읽고,
   // 나머지는 파일명이나 수정일로 날짜를 정합니다.

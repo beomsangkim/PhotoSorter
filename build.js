@@ -52,7 +52,10 @@ try {
   console.log('esbuild가 없어서 기본 방식으로 줄입니다. 더 줄이려면: npm install');
 }
 const js = joined.replace(/<\/script/gi, '<\\/script');
-html = html.replace('</body>', `<script>\n${js}\n</script>\n</body>`);
+// 함수로 넘겨야 합니다. 문자열로 넘기면 코드 속 '$&' 같은 글자를 replace가 특수 기호로 바꿔 버립니다.
+html = html.replace('</body>', () => `<script>\n${js}\n</script>\n</body>`);
+// 마지막 검사: 완성된 파일 안의 스크립트가 문법에 맞는지
+new vm.Script(html.match(/<script>\n([\s\S]*)\n<\/script>/)[1], { filename: 'dist/photo_sorter.html' });
 
 fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
 const out = path.join(root, 'dist', 'photo_sorter.html');
