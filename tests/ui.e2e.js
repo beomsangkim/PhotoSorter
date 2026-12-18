@@ -46,17 +46,35 @@ const shotDir = process.argv[2];
   assert.match(await status(), /5장 복사/);
   const files = await page.evaluate(() => globalThis.__fs.dest.listFiles());
   assert.deepEqual(files, [
-    '2021/01/screenshot.png',
-    '2022/08/DSC_1234.jpg',
-    '2022/12/KakaoTalk_20221225_120000.jpg',
-    '2023/05/IMG_0001.jpg',
-    '2023/05/IMG_0002.jpg',
+    '2021년/1월/screenshot.png',
+    '2022년/12월/KakaoTalk_20221225_120000.jpg',
+    '2022년/8월/DSC_1234.jpg',
+    '2023년/5월/IMG_0001.jpg',
+    '2023년/5월/IMG_0002.jpg',
   ]);
   if (shotDir) await page.screenshot({ path: path.join(shotDir, 'done.png'), fullPage: true });
 
   await page.click('#undo');
   await page.waitForFunction(() => document.querySelector('#status').textContent.includes('되돌리기 완료'));
   assert.deepEqual(await page.evaluate(() => globalThis.__fs.dest.listFiles()), []);
+
+  // 년/월/일로 다시 정리하면 일 폴더까지 만들어진다
+  await page.check('input[name="layout"][value="day"]');
+  await page.check('input[name="mode"][value="move"]');
+  await page.check('input[name="mode"][value="copy"]');
+  await page.click('#run');
+  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('완료!'));
+  const dayFiles = await page.evaluate(() => globalThis.__fs.dest.listFiles());
+  assert.ok(dayFiles.includes('2023년/5월/12일/IMG_0001.jpg'), dayFiles.join('\n'));
+  assert.ok(dayFiles.includes('2023년/5월/20일/IMG_0002.jpg'), dayFiles.join('\n'));
+  if (shotDir) await page.screenshot({ path: path.join(shotDir, 'day.png'), fullPage: true });
+
+  // 다시 열면 분류 단위/이름 형식은 기억하고, 방식은 항상 '복사'로 시작한다
+  await page.check('input[name="mode"][value="move"]');
+  await page.reload();
+  assert.equal(await page.isChecked('input[name="layout"][value="day"]'), true);
+  assert.equal(await page.isChecked('input[name="format"][value="korean"]'), true);
+  assert.equal(await page.isChecked('input[name="mode"][value="copy"]'), true);
 
   await browser.close();
   console.log('UI 테스트 통과');

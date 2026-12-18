@@ -134,6 +134,8 @@ button.primary:hover:not(:disabled) { background: #1d4ed8; }
     <section class="options">
       <label>분류 단위</label>
       <div id="layoutOptions" class="choices"></div>
+      <label>폴더 이름</label>
+      <div id="formatOptions" class="choices"></div>
       <label>방식</label>
       <div class="choices">
         <label><input type="radio" name="mode" value="copy" checked> 복사 <small>(원본 유지)</small></label>
@@ -331,31 +333,41 @@ if (typeof module === 'object') module.exports = PS.dateReader;
 </script>
   <script>
 // 분류 규칙: 날짜를 폴더 경로로 바꿉니다.
-// 새 규칙(예: "2023년 5월")을 추가하려면 LAYOUTS에 항목을 하나 더 넣으면
-// 화면의 선택지에도 자동으로 나타납니다.
+//   LAYOUTS      : 어디까지 나눌지 (년 / 년-월 / 년-월-일)
+//   NAME_FORMATS : 폴더 이름을 어떻게 쓸지 (2026년 / 2026 ...)
+// 둘 다 항목을 하나 추가하면 화면의 선택지에도 자동으로 나타납니다.
 var PS = globalThis.PS || (globalThis.PS = {});
 
 (function () {
   const pad = (n) => String(n).padStart(2, '0');
 
   const LAYOUTS = {
-    year:  { label: '년도',     folders: (d) => [String(d.year)] },
-    month: { label: '년/월',    folders: (d) => [String(d.year), pad(d.month)] },
-    day:   { label: '년/월/일', folders: (d) => [String(d.year), pad(d.month), pad(d.day)] },
+    year:  { label: '년도',     depth: 1 },
+    month: { label: '년/월',    depth: 2 },
+    day:   { label: '년/월/일', depth: 3 },
+  };
+
+  // 첫 번째 항목이 기본값입니다.
+  const NAME_FORMATS = {
+    korean: { label: '2026년/10월/1일', year: (y) => `${y}년`, month: (m) => `${m}월`, day: (d) => `${d}일` },
+    number: { label: '2026/10/01',      year: (y) => String(y), month: pad, day: pad },
   };
 
   // 날짜를 알 수 없는 사진이 들어갈 폴더
   const UNKNOWN_FOLDER = '날짜없음';
 
-  // 반환값: 폴더 이름 배열. 예) ['2023', '05']
-  function folderFor(date, layoutKey) {
+  // 반환값: 폴더 이름 배열. 예) ['2026년', '10월', '1일']
+  function folderFor(date, layoutKey, formatKey = 'korean') {
     if (!date) return [UNKNOWN_FOLDER];
     const layout = LAYOUTS[layoutKey];
-    if (!layout) throw new Error('알 수 없는 분류 규칙: ' + layoutKey);
-    return layout.folders(date);
+    const format = NAME_FORMATS[formatKey];
+    if (!layout) throw new Error('알 수 없는 분류 단위: ' + layoutKey);
+    if (!format) throw new Error('알 수 없는 이름 형식: ' + formatKey);
+    const parts = [format.year(date.year), format.month(date.month), format.day(date.day)];
+    return parts.slice(0, layout.depth);
   }
 
-  PS.layout = { LAYOUTS, UNKNOWN_FOLDER, folderFor };
+  PS.layout = { LAYOUTS, NAME_FORMATS, UNKNOWN_FOLDER, folderFor };
 })();
 
 if (typeof module === 'object') module.exports = PS.layout;
@@ -389,7 +401,8 @@ var PS = globalThis.PS || (globalThis.PS = {});
   }
 
   // 계획 한 줄: { handle, parent, path, name, date, source, folders }
-  async function buildPlan(photos, layoutKey, onProgress = () => {}) {
+  // options: { layout: 'year' | 'month' | 'day', format: 'korean' | 'number' }
+  async function buildPlan(photos, { layout, format }, onProgress = () => {}) {
     const plan = [];
     for (let i = 0; i < photos.length; i++) {
       const photo = photos[i];
@@ -400,7 +413,7 @@ var PS = globalThis.PS || (globalThis.PS = {});
         name: photo.handle.name,
         date,
         source,
-        folders: PS.layout.folderFor(date, layoutKey),
+        folders: PS.layout.folderFor(date, layout, format),
       });
       onProgress(i + 1, photos.length);
     }
@@ -548,10 +561,12 @@ if (typeof module === 'object') module.exports = PS.executor;
   };
 
   // ---- 설정 읽기 -------------------------------------------------------
-  const getLayout = () => document.querySelector('input[name="layout"]:checked').value;
-  const getMode = () => document.querySelector('input[name="mode"]:checked').value;
+  const getRadio = (name) => document.querySelector(`input[name="${name}"]:checked`).value;
+  const getLayout = () => getRadio('layout');
+  const getFormat = () => getRadio('format');
+  const getMode = () => getRadio('mode');
   const getRecursive = () => $('recursive').checked;
-  const settingsKey = () => [getLayout(), getRecursive()].join('|');
+  const settingsKey = () => [getLayout(), getFormat(), getRecursive()].join('|');
 
   // ---- 화면 갱신 -------------------------------------------------------
   function setStatus(text, isError = false) {
@@ -654,7 +669,7 @@ if (typeof module === 'object') module.exports = PS.executor;
       setStatus('원본 폴더에 사진이 없습니다.', true);
       return null;
     }
-    const plan = await PS.planner.buildPlan(photos, getLayout(), (done, total) => {
+    const plan = await PS.planner.buildPlan(photos, { layout: getLayout(), format: getFormat() }, (done, total) => {
       setProgress(done, total);
       setStatus(`날짜 읽는 중… ${done.toLocaleString()} / ${total.toLocaleString()}`);
     });
@@ -725,19 +740,42 @@ if (typeof module === 'object') module.exports = PS.executor;
   }
 
   // ---- 시작 ------------------------------------------------------------
-  function buildLayoutOptions() {
-    const box = $('layoutOptions');
-    for (const [key, { label }] of Object.entries(PS.layout.LAYOUTS)) {
+  // 선택한 설정을 브라우저에 기억해서 다음에 열 때 그대로 보여줍니다.
+  const SETTINGS_KEY = 'photoSorter.settings';
+  // 방식(복사/이동)은 일부러 기억하지 않습니다. 매번 안전한 '복사'로 시작합니다.
+  const SAVED_FIELDS = ['layout', 'format'];
+
+  function loadSettings() {
+    try { return JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}; } catch (e) { return {}; }
+  }
+
+  function saveSettings() {
+    const settings = { recursive: getRecursive() };
+    for (const name of SAVED_FIELDS) settings[name] = getRadio(name);
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) { /* 저장 못 해도 동작에는 문제 없음 */ }
+  }
+
+  function buildRadios(boxId, name, options, selected) {
+    const box = $(boxId);
+    const keys = Object.keys(options);
+    if (!keys.includes(selected)) selected = keys[0];
+    for (const key of keys) {
       const wrap = document.createElement('label');
       const input = document.createElement('input');
-      Object.assign(input, { type: 'radio', name: 'layout', value: key, checked: key === 'month' });
-      wrap.append(input, ' ' + label);
+      Object.assign(input, { type: 'radio', name, value: key, checked: key === selected });
+      wrap.append(input, ' ' + options[key].label);
       box.append(wrap);
     }
   }
 
+  function applySavedSettings(saved) {
+    buildRadios('layoutOptions', 'layout', PS.layout.LAYOUTS, saved.layout || 'month');
+    buildRadios('formatOptions', 'format', PS.layout.NAME_FORMATS, saved.format);
+    if (typeof saved.recursive === 'boolean') $('recursive').checked = saved.recursive;
+  }
+
   function init() {
-    buildLayoutOptions();
+    applySavedSettings(loadSettings());
     if (typeof window.showDirectoryPicker !== 'function') {
       $('unsupported').hidden = false;
       $('pickSrc').disabled = $('pickDest').disabled = true;
@@ -750,6 +788,7 @@ if (typeof module === 'object') module.exports = PS.executor;
     $('run').onclick = onRun;
     $('undo').onclick = onUndo;
     document.querySelectorAll('.options input').forEach((el) => el.addEventListener('change', () => {
+      saveSettings();
       if (state.plan && state.planKey !== settingsKey()) setStatus('설정이 바뀌었습니다. 정리할 때 다시 계산합니다.');
     }));
     refreshButtons();

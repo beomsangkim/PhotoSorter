@@ -12,10 +12,12 @@
   };
 
   // ---- 설정 읽기 -------------------------------------------------------
-  const getLayout = () => document.querySelector('input[name="layout"]:checked').value;
-  const getMode = () => document.querySelector('input[name="mode"]:checked').value;
+  const getRadio = (name) => document.querySelector(`input[name="${name}"]:checked`).value;
+  const getLayout = () => getRadio('layout');
+  const getFormat = () => getRadio('format');
+  const getMode = () => getRadio('mode');
   const getRecursive = () => $('recursive').checked;
-  const settingsKey = () => [getLayout(), getRecursive()].join('|');
+  const settingsKey = () => [getLayout(), getFormat(), getRecursive()].join('|');
 
   // ---- 화면 갱신 -------------------------------------------------------
   function setStatus(text, isError = false) {
@@ -118,7 +120,7 @@
       setStatus('원본 폴더에 사진이 없습니다.', true);
       return null;
     }
-    const plan = await PS.planner.buildPlan(photos, getLayout(), (done, total) => {
+    const plan = await PS.planner.buildPlan(photos, { layout: getLayout(), format: getFormat() }, (done, total) => {
       setProgress(done, total);
       setStatus(`날짜 읽는 중… ${done.toLocaleString()} / ${total.toLocaleString()}`);
     });
@@ -189,19 +191,42 @@
   }
 
   // ---- 시작 ------------------------------------------------------------
-  function buildLayoutOptions() {
-    const box = $('layoutOptions');
-    for (const [key, { label }] of Object.entries(PS.layout.LAYOUTS)) {
+  // 선택한 설정을 브라우저에 기억해서 다음에 열 때 그대로 보여줍니다.
+  const SETTINGS_KEY = 'photoSorter.settings';
+  // 방식(복사/이동)은 일부러 기억하지 않습니다. 매번 안전한 '복사'로 시작합니다.
+  const SAVED_FIELDS = ['layout', 'format'];
+
+  function loadSettings() {
+    try { return JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}; } catch (e) { return {}; }
+  }
+
+  function saveSettings() {
+    const settings = { recursive: getRecursive() };
+    for (const name of SAVED_FIELDS) settings[name] = getRadio(name);
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) { /* 저장 못 해도 동작에는 문제 없음 */ }
+  }
+
+  function buildRadios(boxId, name, options, selected) {
+    const box = $(boxId);
+    const keys = Object.keys(options);
+    if (!keys.includes(selected)) selected = keys[0];
+    for (const key of keys) {
       const wrap = document.createElement('label');
       const input = document.createElement('input');
-      Object.assign(input, { type: 'radio', name: 'layout', value: key, checked: key === 'month' });
-      wrap.append(input, ' ' + label);
+      Object.assign(input, { type: 'radio', name, value: key, checked: key === selected });
+      wrap.append(input, ' ' + options[key].label);
       box.append(wrap);
     }
   }
 
+  function applySavedSettings(saved) {
+    buildRadios('layoutOptions', 'layout', PS.layout.LAYOUTS, saved.layout || 'month');
+    buildRadios('formatOptions', 'format', PS.layout.NAME_FORMATS, saved.format);
+    if (typeof saved.recursive === 'boolean') $('recursive').checked = saved.recursive;
+  }
+
   function init() {
-    buildLayoutOptions();
+    applySavedSettings(loadSettings());
     if (typeof window.showDirectoryPicker !== 'function') {
       $('unsupported').hidden = false;
       $('pickSrc').disabled = $('pickDest').disabled = true;
@@ -214,6 +239,7 @@
     $('run').onclick = onRun;
     $('undo').onclick = onUndo;
     document.querySelectorAll('.options input').forEach((el) => el.addEventListener('change', () => {
+      saveSettings();
       if (state.plan && state.planKey !== settingsKey()) setStatus('설정이 바뀌었습니다. 정리할 때 다시 계산합니다.');
     }));
     refreshButtons();

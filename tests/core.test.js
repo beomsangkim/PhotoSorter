@@ -56,11 +56,30 @@ test('EXIF → 파일명 → 수정일 순서로 시도한다', async () => {
 });
 
 // ---- 분류 규칙 ---------------------------------------------------------
-test('분류 규칙별 폴더 경로', () => {
-  assert.deepEqual(layout.folderFor(MAY_12, 'year'), ['2023']);
-  assert.deepEqual(layout.folderFor(MAY_12, 'month'), ['2023', '05']);
-  assert.deepEqual(layout.folderFor(MAY_12, 'day'), ['2023', '05', '12']);
+test('분류 규칙별 폴더 경로: 한글 (기본)', () => {
+  const OCT_1 = { year: 2026, month: 10, day: 1 };
+  assert.deepEqual(layout.folderFor(OCT_1, 'year'), ['2026년']);
+  assert.deepEqual(layout.folderFor(OCT_1, 'month'), ['2026년', '10월']);
+  assert.deepEqual(layout.folderFor(OCT_1, 'day'), ['2026년', '10월', '1일']);
+  assert.deepEqual(layout.folderFor(MAY_12, 'day', 'korean'), ['2023년', '5월', '12일']);
   assert.deepEqual(layout.folderFor(null, 'month'), [layout.UNKNOWN_FOLDER]);
+});
+
+test('분류 규칙별 폴더 경로: 숫자', () => {
+  assert.deepEqual(layout.folderFor(MAY_12, 'year', 'number'), ['2023']);
+  assert.deepEqual(layout.folderFor(MAY_12, 'month', 'number'), ['2023', '05']);
+  assert.deepEqual(layout.folderFor(MAY_12, 'day', 'number'), ['2023', '05', '12']);
+});
+
+test('한글 폴더가 하위 폴더까지 자동으로 만들어진다', async () => {
+  const src = new FakeDir('src')
+    .addFile('a.jpg', makeJpegWithExif('2026:10:01 10:00:00'))
+    .addFile('b.jpg', makeJpegWithExif('2026:10:01 11:00:00'))
+    .addFile('c.jpg', makeJpegWithExif('2026:10:15 11:00:00'));
+  const dest = new FakeDir('dest').addFile('2026년/10월/1일/old.jpg'); // 이미 있는 폴더는 그대로 사용
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'day', format: 'korean' });
+  await executor.executePlan(plan, dest, 'copy');
+  assert.deepEqual(dest.listFiles(), ['2026년/10월/15일/c.jpg', '2026년/10월/1일/a.jpg', '2026년/10월/1일/b.jpg', '2026년/10월/1일/old.jpg']);
 });
 
 // ---- 계획 + 실행 -------------------------------------------------------
@@ -88,7 +107,7 @@ test('원본 안에 있는 대상 폴더는 다시 읽지 않는다', async () =
 test('복사: 원본은 남고 년/월 폴더에 들어간다', async () => {
   const src = sampleSource();
   const dest = new FakeDir('dest');
-  const plan = await planner.buildPlan(await planner.scanPhotos(src), 'month');
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'number' });
   assert.deepEqual(planner.summarize(plan), { EXIF: 1, 파일명: 1, 수정일: 1 });
 
   const { errors } = await executor.executePlan(plan, dest, 'copy');
@@ -100,7 +119,7 @@ test('복사: 원본은 남고 년/월 폴더에 들어간다', async () => {
 test('이동: 원본에서 사라진다', async () => {
   const src = sampleSource();
   const dest = new FakeDir('dest');
-  const plan = await planner.buildPlan(await planner.scanPhotos(src), 'year');
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'year', format: 'number' });
   await executor.executePlan(plan, dest, 'move');
   assert.deepEqual(dest.listFiles(), ['2021/b.png', '2022/IMG_20221225_090000.JPG', '2023/a.jpg']);
   assert.deepEqual(src.listFiles(), ['sub/notes.txt']);
@@ -111,7 +130,7 @@ test('이름이 겹치면 덮어쓰지 않고 (1), (2)를 붙인다', async () =
   const src = new FakeDir('src')
     .addFile('a.jpg', makeJpegWithExif('2023:05:12 10:00:00'))
     .addFile('x/a.jpg', makeJpegWithExif('2023:05:20 10:00:00'));
-  const plan = await planner.buildPlan(await planner.scanPhotos(src), 'month');
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'number' });
   await executor.executePlan(plan, dest, 'copy');
   assert.deepEqual(dest.listFiles(), ['2023/05/a (1).jpg', '2023/05/a (2).jpg', '2023/05/a.jpg']);
   assert.deepEqual([...(await dest.getDirectoryHandle('2023').then(d => d.getDirectoryHandle('05')).then(d => d.getFileHandle('a.jpg'))).bytes], [9]);
@@ -122,7 +141,7 @@ test('되돌리기: 복사는 지우고, 이동은 원래 자리로 돌린다', 
     const src = sampleSource();
     const before = src.listFiles();
     const dest = new FakeDir('dest');
-    const plan = await planner.buildPlan(await planner.scanPhotos(src), 'day');
+    const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'day', format: 'number' });
     const { log } = await executor.executePlan(plan, dest, mode);
     const { errors } = await executor.undo(log);
     assert.deepEqual(errors, [], mode);

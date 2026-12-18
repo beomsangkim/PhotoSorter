@@ -26,7 +26,8 @@ var PS = globalThis.PS || (globalThis.PS = {});
   }
 
   // 계획 한 줄: { handle, parent, path, name, date, source, folders }
-  async function buildPlan(photos, layoutKey, onProgress = () => {}) {
+  // options: { layout: 'year' | 'month' | 'day', format: 'korean' | 'number' }
+  async function buildPlan(photos, { layout, format }, onProgress = () => {}) {
     const plan = [];
     for (let i = 0; i < photos.length; i++) {
       const photo = photos[i];
@@ -37,7 +38,7 @@ var PS = globalThis.PS || (globalThis.PS = {});
         name: photo.handle.name,
         date,
         source,
-        folders: PS.layout.folderFor(date, layoutKey),
+        folders: PS.layout.folderFor(date, layout, format),
       });
       onProgress(i + 1, photos.length);
     }
