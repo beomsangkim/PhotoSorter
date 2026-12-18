@@ -389,7 +389,7 @@ if (e.name === 'TypeMismatchError') return true;
 throw e;
 }
 }
-async function uniqueName(dir, name, reserved = new Set()) {
+async function uniqueName(dir, name, reserved = new Set(), nameIsFree = false) {
 const dot = name.lastIndexOf('.');
 const base = dot > 0 ? name.slice(0, dot) : name;
 const ext = dot > 0 ? name.slice(dot) : '';
@@ -397,7 +397,7 @@ for (let n = 0; ; n++) {
 const candidate = n ? `${base} (${n})${ext}` : name;
 if (reserved.has(candidate)) continue;
 reserved.add(candidate);
-if (!await exists(dir, candidate)) return candidate;
+if ((!n && nameIsFree) || !await exists(dir, candidate)) return candidate;
 }
 }
 const SAMPLE = 64 * 1024;
@@ -414,11 +414,11 @@ async function alreadyThere(dir, name, file) {
 try {
 return await sameContent(file, await (await dir.getFileHandle(name)).getFile());
 } catch (e) {
-return false;
+return e.name === 'NotFoundError' ? null : false;
 }
 }
-async function copyFile(fileHandle, destDir, destName) {
-const file = await fileHandle.getFile();
+async function copyFile(fileHandle, destDir, destName, file) {
+file = file || await fileHandle.getFile();
 const target = await destDir.getFileHandle(destName, { create: true });
 try {
 const writable = await target.createWritable();
@@ -430,7 +430,7 @@ throw e;
 }
 return target;
 }
-async function moveFile(fileHandle, srcDir, destDir, destName) {
+async function moveFile(fileHandle, srcDir, destDir, destName, file) {
 if (typeof fileHandle.move === 'function') {
 try {
 await fileHandle.move(destDir, destName);
@@ -438,7 +438,7 @@ return;
 } catch (e) {
 }
 }
-await copyFile(fileHandle, destDir, destName);
+await copyFile(fileHandle, destDir, destName, file);
 try {
 await srcDir.removeEntry(fileHandle.name);
 } catch (e) {
@@ -475,17 +475,18 @@ if (!firstByDir.has(key)) firstByDir.set(key, new Map());
 const first = firstByDir.get(key);
 const twin = first.get(item.name);
 if (!twin) first.set(item.name, file);
-if ((twin && await sameContent(file, twin)) || await alreadyThere(destDir, item.name, file)) {
+const there = twin && await sameContent(file, twin) || await alreadyThere(destDir, item.name, file);
+if (there) {
 skipped++;
 onProgress(++done, plan.length);
 return;
 }
 if (!reservedByDir.has(key)) reservedByDir.set(key, new Set());
-destName = await uniqueName(destDir, item.name, reservedByDir.get(key));
+destName = await uniqueName(destDir, item.name, reservedByDir.get(key), there === null);
 if (mode === 'move') {
-await moveFile(item.handle, item.parent, destDir, destName);
+await moveFile(item.handle, item.parent, destDir, destName, file);
 } else {
-await copyFile(item.handle, destDir, destName);
+await copyFile(item.handle, destDir, destName, file);
 }
 log.push({ mode, srcDir: item.parent, srcName: item.name, destDir, destName });
 } catch (e) {

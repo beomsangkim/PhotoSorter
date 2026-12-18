@@ -30,7 +30,8 @@ var PS = globalThis.PS || (globalThis.PS = {});
 
   // "photo.jpg"가 있으면 "photo (1).jpg", "photo (2).jpg" ... 순서로 빈 이름을 찾습니다.
   // 여러 파일을 동시에 처리하므로, 고른 이름은 reserved에 먼저 적어 두어 두 파일이 같은 이름을 잡지 않게 합니다.
-  async function uniqueName(dir, name, reserved = new Set()) {
+  // nameIsFree: 방금 확인해서 name이 비어 있는 걸 알면 다시 찾지 않습니다.
+  async function uniqueName(dir, name, reserved = new Set(), nameIsFree = false) {
     const dot = name.lastIndexOf('.');
     const base = dot > 0 ? name.slice(0, dot) : name;
     const ext = dot > 0 ? name.slice(dot) : '';
@@ -38,7 +39,7 @@ var PS = globalThis.PS || (globalThis.PS = {});
       const candidate = n ? `${base} (${n})${ext}` : name;
       if (reserved.has(candidate)) continue;
       reserved.add(candidate);
-      if (!await exists(dir, candidate)) return candidate;
+      if ((!n && nameIsFree) || !await exists(dir, candidate)) return candidate;
     }
   }
 
@@ -55,12 +56,12 @@ var PS = globalThis.PS || (globalThis.PS = {});
     return true;
   }
 
-  // 저장할 폴더에 같은 이름의 같은 파일이 이미 있는지
+  // 저장할 폴더에 같은 이름의 같은 파일이 이미 있는지. 같으면 true, 이름이 비어 있으면 null
   async function alreadyThere(dir, name, file) {
     try {
       return await sameContent(file, await (await dir.getFileHandle(name)).getFile());
     } catch (e) {
-      return false; // 없거나, 폴더이거나, 읽을 수 없음
+      return e.name === 'NotFoundError' ? null : false; // false: 폴더이거나 읽을 수 없음
     }
   }
 
@@ -134,13 +135,14 @@ var PS = globalThis.PS || (globalThis.PS = {});
           const first = firstByDir.get(key);
           const twin = first.get(item.name);
           if (!twin) first.set(item.name, file);
-          if ((twin && await sameContent(file, twin)) || await alreadyThere(destDir, item.name, file)) {
+          const there = twin && await sameContent(file, twin) || await alreadyThere(destDir, item.name, file);
+          if (there) {
             skipped++;
             onProgress(++done, plan.length);
             return;
           }
           if (!reservedByDir.has(key)) reservedByDir.set(key, new Set());
-          destName = await uniqueName(destDir, item.name, reservedByDir.get(key));
+          destName = await uniqueName(destDir, item.name, reservedByDir.get(key), there === null);
           if (mode === 'move') {
             await moveFile(item.handle, item.parent, destDir, destName, file);
           } else {
