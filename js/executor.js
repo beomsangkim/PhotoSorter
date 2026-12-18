@@ -1,5 +1,5 @@
 // 계획 실행: planner.js가 만든 계획대로 파일을 복사하거나 이동합니다.
-// 같은 이름의 파일이 이미 있으면 덮어쓰지 않고 "이름 (1).jpg"로 저장합니다.
+// 같은 이름의 파일이 이미 있으면, 내용까지 같으면 건너뛰고 다르면 "이름 (1).jpg"로 저장합니다.
 // 실행한 내용은 log에 남겨서 undo()로 되돌릴 수 있습니다.
 var PS = globalThis.PS || (globalThis.PS = {});
 
@@ -42,6 +42,28 @@ var PS = globalThis.PS || (globalThis.PS = {});
     }
   }
 
+  // 같은 파일인지: 크기가 같고 앞뒤 64KB가 같으면 같은 파일로 봅니다.
+  // 사진·동영상은 촬영 정보가 앞쪽에 있어서 이 정도로 충분하고, 큰 동영상도 전부 읽지 않습니다.
+  const SAMPLE = 64 * 1024;
+  async function sameContent(a, b) {
+    if (a.size !== b.size) return false;
+    const parts = a.size <= SAMPLE * 2 ? [[0, a.size]] : [[0, SAMPLE], [a.size - SAMPLE, a.size]];
+    for (const [start, end] of parts) {
+      const [x, y] = await Promise.all([a, b].map((f) => f.slice(start, end).arrayBuffer().then((buf) => new Uint8Array(buf))));
+      for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+    }
+    return true;
+  }
+
+  // 저장할 폴더에 같은 이름의 같은 파일이 이미 있는지
+  async function alreadyThere(dir, name, file) {
+    try {
+      return await sameContent(file, await (await dir.getFileHandle(name)).getFile());
+    } catch (e) {
+      return false; // 없거나, 폴더이거나, 읽을 수 없음
+    }
+  }
+
   async function copyFile(fileHandle, destDir, destName) {
     const file = await fileHandle.getFile();
     const target = await destDir.getFileHandle(destName, { create: true });
@@ -79,13 +101,16 @@ var PS = globalThis.PS || (globalThis.PS = {});
 
   // mode: 'copy' | 'move'
   // stay가 true인 항목(이미 맞는 자리에 있는 파일)은 건너뜁니다.
-  // 반환값: { log, errors, stayed }
+  // 저장할 곳에 같은 파일이 이미 있으면 건너뛰고 원본은 그대로 둡니다.
+  // 반환값: { log, errors, stayed, skipped }
   async function executePlan(plan, destRoot, mode, onProgress = () => {}) {
     const log = [];
     const errors = [];
     let stayed = 0;
+    let skipped = 0;
     const dirCache = new Map();
     const reservedByDir = new Map(); // 폴더별로 이번 작업에서 이미 고른 이름
+    const firstByDir = new Map();    // 폴더별로 이번 작업에서 처음 들어간 파일 (이름 → File)
     let done = 0;
     await PS.runPool(plan, 8, async (item) => {
       if (item.stay) {
@@ -100,6 +125,17 @@ var PS = globalThis.PS || (globalThis.PS = {});
           // 이미 그 폴더에 있는 파일 (저장할 폴더가 가져올 폴더의 상위 폴더일 때 생김)
           if (await destDir.isSameEntry(item.parent)) {
             stayed++;
+            onProgress(++done, plan.length);
+            return;
+          }
+          // 같은 파일이 이미 있거나, 이번 작업에서 같은 파일이 먼저 들어갔으면 건너뜀
+          const file = await item.handle.getFile();
+          if (!firstByDir.has(key)) firstByDir.set(key, new Map());
+          const first = firstByDir.get(key);
+          const twin = first.get(item.name);
+          if (!twin) first.set(item.name, file);
+          if ((twin && await sameContent(file, twin)) || await alreadyThere(destDir, item.name, file)) {
+            skipped++;
             onProgress(++done, plan.length);
             return;
           }
@@ -122,7 +158,7 @@ var PS = globalThis.PS || (globalThis.PS = {});
       }
       onProgress(++done, plan.length);
     });
-    return { log, errors, stayed };
+    return { log, errors, stayed, skipped };
   }
 
   // 마지막 작업을 거꾸로 되돌립니다.

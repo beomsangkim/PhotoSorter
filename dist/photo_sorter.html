@@ -400,6 +400,23 @@ reserved.add(candidate);
 if (!await exists(dir, candidate)) return candidate;
 }
 }
+const SAMPLE = 64 * 1024;
+async function sameContent(a, b) {
+if (a.size !== b.size) return false;
+const parts = a.size <= SAMPLE * 2 ? [[0, a.size]] : [[0, SAMPLE], [a.size - SAMPLE, a.size]];
+for (const [start, end] of parts) {
+const [x, y] = await Promise.all([a, b].map((f) => f.slice(start, end).arrayBuffer().then((buf) => new Uint8Array(buf))));
+for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+}
+return true;
+}
+async function alreadyThere(dir, name, file) {
+try {
+return await sameContent(file, await (await dir.getFileHandle(name)).getFile());
+} catch (e) {
+return false;
+}
+}
 async function copyFile(fileHandle, destDir, destName) {
 const file = await fileHandle.getFile();
 const target = await destDir.getFileHandle(destName, { create: true });
@@ -433,8 +450,10 @@ async function executePlan(plan, destRoot, mode, onProgress = () => {}) {
 const log = [];
 const errors = [];
 let stayed = 0;
+let skipped = 0;
 const dirCache = new Map();
 const reservedByDir = new Map();
+const firstByDir = new Map();
 let done = 0;
 await PS.runPool(plan, 8, async (item) => {
 if (item.stay) {
@@ -448,6 +467,16 @@ const key = item.folders.join('/');
 destDir = await getSubDir(destRoot, item.folders, dirCache);
 if (await destDir.isSameEntry(item.parent)) {
 stayed++;
+onProgress(++done, plan.length);
+return;
+}
+const file = await item.handle.getFile();
+if (!firstByDir.has(key)) firstByDir.set(key, new Map());
+const first = firstByDir.get(key);
+const twin = first.get(item.name);
+if (!twin) first.set(item.name, file);
+if ((twin && await sameContent(file, twin)) || await alreadyThere(destDir, item.name, file)) {
+skipped++;
 onProgress(++done, plan.length);
 return;
 }
@@ -470,7 +499,7 @@ errors.push({ name: item.name, message: e.message });
 }
 onProgress(++done, plan.length);
 });
-return { log, errors, stayed };
+return { log, errors, stayed, skipped };
 }
 async function undo(log, onProgress = () => {}) {
 const errors = [];
@@ -684,15 +713,16 @@ return setStatus('이동하려면 가져올 폴더에도 쓰기를 허용해 주
 if (!await ensurePermission(state.dest, 'readwrite')) return setStatus('저장할 폴더에 쓰기를 허용해 주세요.', true);
 const plan = state.plan && state.planKey === settingsKey() ? state.plan : await makePlan();
 if (!plan) return;
-const { log, errors, stayed } = await PS.executor.executePlan(plan, state.dest, mode,
+const { log, errors, stayed, skipped } = await PS.executor.executePlan(plan, state.dest, mode,
 reporter(mode === 'move' ? '옮기는 중…' : '복사하는 중…'));
 state.lastLog = log;
 invalidatePlan();
 showErrors(errors);
 const emptyDirs = mode === 'move' ? await PS.planner.findEmptyDirs(state.src) : [];
 showEmptyDirs(emptyDirs);
-const parts = [`${n(log.length)}개 ${mode === 'move' ? '옮겼어요' : '복사했어요'}.`];
+const parts = [log.length ? `${n(log.length)}개 ${mode === 'move' ? '옮겼어요' : '복사했어요'}.` : '새로 정리할 파일이 없어요.'];
 if (stayed) parts.push(`${n(stayed)}개는 이미 제자리라 그대로 뒀어요.`);
+if (skipped) parts.push(`${n(skipped)}개는 같은 파일이 이미 있어서 건너뛰었어요.`);
 if (errors.length) parts.push(`${n(errors.length)}개는 실패했어요.`);
 if (emptyDirs.length) parts.push(`빈 폴더 ${n(emptyDirs.length)}개가 남아 있어요.`);
 setStatus(parts.join(' '), errors.length > 0);

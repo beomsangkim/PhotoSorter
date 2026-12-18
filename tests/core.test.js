@@ -246,7 +246,8 @@ test('빈 폴더 찾기: 파일이 있는 폴더는 비어 있지 않다', async
 
 test('동시에 처리해도 같은 이름 파일을 덮어쓰지 않는다', async () => {
   const src = new FakeDir('src');
-  for (let i = 0; i < 20; i++) src.addFile(`d${i}/a.jpg`, makeJpegWithExif('2023:05:12 10:00:00'));
+  // 이름만 같고 내용은 다른 사진 20장 (날짜가 모두 다름)
+  for (let i = 0; i < 20; i++) src.addFile(`d${i}/a.jpg`, makeJpegWithExif(`2023:05:${String(i + 1).padStart(2, '0')} 10:00:00`));
   const dest = new FakeDir('dest');
   const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'korean' });
   const { errors, log } = await executor.executePlan(plan, dest, 'copy');
@@ -329,4 +330,57 @@ test('HEIC는 EXIF가 파일 뒤쪽에 있어도 찾는다', async () => {
   bytes.set(exif, 600 * 1024);
   const date = await dateReader.getPhotoDate(new File([bytes], 'IMG_0001.HEIC', { lastModified: Date.now() }));
   assert.deepEqual(date, { date: MAY_12, source: 'EXIF' });
+});
+
+// ---- 중복 건너뛰기 ------------------------------------------------------
+test('저장할 곳에 같은 파일이 이미 있으면 건너뛴다', async () => {
+  const photo = makeJpegWithExif('2023:05:12 10:00:00');
+  const dest = new FakeDir('dest').addFile('2023/05/a.jpg', photo);
+  const src = new FakeDir('src').addFile('a.jpg', photo);
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'number' });
+  const { log, skipped } = await executor.executePlan(plan, dest, 'copy');
+  assert.equal(skipped, 1);
+  assert.equal(log.length, 0);
+  assert.deepEqual(dest.listFiles(), ['2023/05/a.jpg']);
+});
+
+test('이름과 크기가 같아도 내용이 다르면 (1)을 붙여 저장한다', async () => {
+  const dest = new FakeDir('dest').addFile('2023/05/a.jpg', makeJpegWithExif('2023:05:20 10:00:00'));
+  const src = new FakeDir('src').addFile('a.jpg', makeJpegWithExif('2023:05:12 10:00:00'));
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'number' });
+  const { skipped } = await executor.executePlan(plan, dest, 'copy');
+  assert.equal(skipped, 0);
+  assert.deepEqual(dest.listFiles(), ['2023/05/a (1).jpg', '2023/05/a.jpg']);
+});
+
+test('가져올 폴더 안에 같은 파일이 두 개면 하나만 저장한다', async () => {
+  const photo = makeJpegWithExif('2023:05:12 10:00:00');
+  const src = new FakeDir('src').addFile('a.jpg', photo).addFile('x/a.jpg', photo).addFile('y/a.jpg', photo);
+  const dest = new FakeDir('dest');
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'number' });
+  const { skipped } = await executor.executePlan(plan, dest, 'copy');
+  assert.equal(skipped, 2);
+  assert.deepEqual(dest.listFiles(), ['2023/05/a.jpg']);
+});
+
+test('이동할 때 중복인 파일은 원본을 그대로 둔다', async () => {
+  const photo = makeJpegWithExif('2023:05:12 10:00:00');
+  const dest = new FakeDir('dest').addFile('2023/05/a.jpg', photo);
+  const src = new FakeDir('src').addFile('a.jpg', photo);
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'number' });
+  const { skipped } = await executor.executePlan(plan, dest, 'move');
+  assert.equal(skipped, 1);
+  assert.deepEqual(src.listFiles(), ['a.jpg']);
+  assert.deepEqual(dest.listFiles(), ['2023/05/a.jpg']);
+});
+
+test('큰 파일은 끝부분이 다르면 다른 파일로 본다', async () => {
+  const head = makeJpegWithExif('2023:05:12 10:00:00');
+  const big = (last) => { const b = new Uint8Array(300 * 1024); b.set(head); b[b.length - 1] = last; return b; };
+  const dest = new FakeDir('dest').addFile('2023/05/a.jpg', big(1));
+  const src = new FakeDir('src').addFile('a.jpg', big(2));
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'number' });
+  const { skipped } = await executor.executePlan(plan, dest, 'copy');
+  assert.equal(skipped, 0);
+  assert.deepEqual(dest.listFiles(), ['2023/05/a (1).jpg', '2023/05/a.jpg']);
 });

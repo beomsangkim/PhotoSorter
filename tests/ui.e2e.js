@@ -73,6 +73,12 @@ const shotDir = process.argv[2];
   assert.ok(dayFiles.includes('2023년/5월/12일/clip.mp4'), dayFiles.join('\n'));
   if (shotDir) await page.screenshot({ path: path.join(shotDir, 'day.png'), fullPage: true });
 
+  // 한 번 더 정리하면 같은 파일은 건너뛰고 (1) 파일을 만들지 않는다
+  await page.click('#run');
+  await waitStatus('건너뛰었어요');
+  assert.equal(await status(), '새로 정리할 파일이 없어요. 6개는 같은 파일이 이미 있어서 건너뛰었어요.');
+  assert.deepEqual(await page.evaluate(() => globalThis.__fs.dest.listFiles()), dayFiles);
+
   // 다시 열면 분류 단위/이름 형식은 기억하고, 방식은 항상 '복사'로 시작한다
   await page.check('input[name="mode"][value="move"]');
   await page.uncheck('#videos');

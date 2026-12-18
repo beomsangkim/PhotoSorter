@@ -225,7 +225,7 @@
       const plan = state.plan && state.planKey === settingsKey() ? state.plan : await makePlan();
       if (!plan) return;
 
-      const { log, errors, stayed } = await PS.executor.executePlan(plan, state.dest, mode,
+      const { log, errors, stayed, skipped } = await PS.executor.executePlan(plan, state.dest, mode,
         reporter(mode === 'move' ? '옮기는 중…' : '복사하는 중…'));
       state.lastLog = log;
       invalidatePlan(); // 파일이 바뀌었으니 다음 작업 때 다시 읽음
@@ -235,8 +235,9 @@
       const emptyDirs = mode === 'move' ? await PS.planner.findEmptyDirs(state.src) : [];
       showEmptyDirs(emptyDirs);
 
-      const parts = [`${n(log.length)}개 ${mode === 'move' ? '옮겼어요' : '복사했어요'}.`];
+      const parts = [log.length ? `${n(log.length)}개 ${mode === 'move' ? '옮겼어요' : '복사했어요'}.` : '새로 정리할 파일이 없어요.'];
       if (stayed) parts.push(`${n(stayed)}개는 이미 제자리라 그대로 뒀어요.`);
+      if (skipped) parts.push(`${n(skipped)}개는 같은 파일이 이미 있어서 건너뛰었어요.`);
       if (errors.length) parts.push(`${n(errors.length)}개는 실패했어요.`);
       if (emptyDirs.length) parts.push(`빈 폴더 ${n(emptyDirs.length)}개가 남아 있어요.`);
       setStatus(parts.join(' '), errors.length > 0);
