@@ -1,0 +1,68 @@
+# 자동 릴리스: package.json의 version을 올려 main에 올리면 GitHub 릴리스를 만듭니다.
+# 1. 로직 테스트를 돌립니다.
+# 2. 다시 빌드해서 저장소의 dist/photo_sorter.html과 같은지 봅니다. (빌드를 깜빡했으면 멈춤)
+# 3. 그 버전의 태그(v1.2.3)가 아직 없을 때만 태그와 릴리스를 만들고 photo_sorter.html을 붙입니다.
+# 릴리스 설명은 .github/release-notes.md를 씁니다. 없으면 커밋 목록으로 만듭니다.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [package.json]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 버전 읽기
+        id: version
+        run: echo "tag=v$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: 이미 있는 버전인지 확인
+        id: exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.version.outputs.tag }}" > /dev/null 2>&1; then
+            echo "${{ steps.version.outputs.tag }} 릴리스가 이미 있어서 건너뜁니다."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 테스트
+        if: steps.exists.outputs.skip != 'true'
+        run: |
+          npm ci
+          npm test
+
+      - name: 빌드 결과가 저장소 파일과 같은지 확인
+        if: steps.exists.outputs.skip != 'true'
+        run: |
+          node build.js
+          git diff --exit-code -- dist/photo_sorter.html || {
+            echo "::error::dist/photo_sorter.html이 코드와 다릅니다. npm run build를 하고 올려 주세요."
+            exit 1
+          }
+
+      - name: 릴리스 만들기
+        if: steps.exists.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if [ -f .github/release-notes.md ]; then notes=(--notes-file .github/release-notes.md); else notes=(--generate-notes); fi
+          gh release create "$TAG" dist/photo_sorter.html --title "$TAG" --target "$GITHUB_SHA" "${notes[@]}"
