@@ -8,7 +8,7 @@ const path = require('path');
 const { chromium } = require('playwright');
 
 const N = Number(process.argv[2]) || 3000;
-const RUNS = 3;
+const RUNS = Number(process.env.RUNS) || 3;
 const root = path.join(__dirname, '..');
 
 const server = http.createServer((req, res) => {
@@ -45,12 +45,24 @@ server.listen(0, '127.0.0.1', async () => {
       const plan = await PS.planner.buildPlan(await PS.planner.scanPhotos(src), { layout: 'day', format: 'korean' });
       const t1 = performance.now();
       await PS.executor.executePlan(plan, dest, 'copy');
-      return { plan: t1 - t0, copy: performance.now() - t1 };
+      const t2 = performance.now();
+      // 같은 사진을 한 번 더 넣기: 전부 중복이라 건너뛰어야 함
+      const again = await PS.planner.buildPlan(await PS.planner.scanPhotos(src), { layout: 'day', format: 'korean' });
+      const t3 = performance.now();
+      const { skipped } = await PS.executor.executePlan(again, dest, 'copy');
+      if (skipped !== N) throw new Error(`중복 ${skipped}/${N}`);
+      return { plan: t1 - t0, copy: t2 - t1, dup: performance.now() - t3 };
     }, N));
     await page.close();
   }
   await browser.close();
   server.close();
-  const median = (k) => results.map((x) => x[k]).sort((a, b) => a - b)[Math.floor(RUNS / 2)].toFixed(0);
-  console.log(`파일 ${N}개, ${RUNS}번 중앙값: 미리보기 ${median('plan')} ms, 복사 ${median('copy')} ms`);
+  const stat = (k) => {
+    const v = results.map((x) => x[k]).sort((a, b) => a - b);
+    return `${v[Math.floor(RUNS / 2)].toFixed(0)} ms (${v[0].toFixed(0)}~${v[RUNS - 1].toFixed(0)})`;
+  };
+  console.log(`파일 ${N}개, ${RUNS}번 중앙값 (최소~최대)`);
+  console.log(`  미리보기   ${stat('plan')}`);
+  console.log(`  복사       ${stat('copy')}`);
+  console.log(`  중복 복사  ${stat('dup')}`);
 });

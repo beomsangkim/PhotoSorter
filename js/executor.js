@@ -64,8 +64,8 @@ var PS = globalThis.PS || (globalThis.PS = {});
     }
   }
 
-  async function copyFile(fileHandle, destDir, destName) {
-    const file = await fileHandle.getFile();
+  async function copyFile(fileHandle, destDir, destName, file) {
+    file = file || await fileHandle.getFile();
     const target = await destDir.getFileHandle(destName, { create: true });
     try {
       const writable = await target.createWritable();
@@ -80,7 +80,7 @@ var PS = globalThis.PS || (globalThis.PS = {});
 
   // 브라우저가 move()를 지원하면 그대로 옮깁니다(수정일 유지).
   // 지원하지 않으면 복사한 뒤 원본을 지웁니다.
-  async function moveFile(fileHandle, srcDir, destDir, destName) {
+  async function moveFile(fileHandle, srcDir, destDir, destName, file) {
     if (typeof fileHandle.move === 'function') {
       try {
         await fileHandle.move(destDir, destName);
@@ -89,7 +89,7 @@ var PS = globalThis.PS || (globalThis.PS = {});
         // 다른 드라이브 간 이동 등으로 실패하면 복사 방식으로 진행
       }
     }
-    await copyFile(fileHandle, destDir, destName);
+    await copyFile(fileHandle, destDir, destName, file);
     try {
       await srcDir.removeEntry(fileHandle.name);
     } catch (e) {
@@ -142,9 +142,9 @@ var PS = globalThis.PS || (globalThis.PS = {});
           if (!reservedByDir.has(key)) reservedByDir.set(key, new Set());
           destName = await uniqueName(destDir, item.name, reservedByDir.get(key));
           if (mode === 'move') {
-            await moveFile(item.handle, item.parent, destDir, destName);
+            await moveFile(item.handle, item.parent, destDir, destName, file);
           } else {
-            await copyFile(item.handle, destDir, destName);
+            await copyFile(item.handle, destDir, destName, file);
           }
           log.push({ mode, srcDir: item.parent, srcName: item.name, destDir, destName });
         } catch (e) {
