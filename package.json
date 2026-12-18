@@ -1,5 +1,6 @@
 {
   "name": "photo-sorter",
+  "version": "1.0.0",
   "private": true,
   "description": "사진을 촬영 날짜별 폴더로 정리하는 단일 HTML 도구",
   "scripts": {

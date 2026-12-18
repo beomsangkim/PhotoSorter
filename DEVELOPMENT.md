@@ -12,6 +12,17 @@ npm run bench     # 속도 측정 (Playwright 필요)
 
 빌드는 주석과 들여쓰기를 빼고 파일 하나로 합칩니다. esbuild가 있으면 변수 이름까지 줄여서 22KB 정도, 없으면 32KB 정도가 됩니다. 배포 파일은 esbuild로 만드세요. 소스의 주석은 그대로 둡니다.
 
+## 릴리스
+
+1. 코드를 고쳤으면 `npm run build`로 `dist/photo_sorter.html`을 다시 만듭니다.
+2. `.github/release-notes.md`에 이번 버전에서 바뀐 점을 적습니다. (릴리스 설명이 됩니다)
+3. `package.json`의 `version`을 올립니다. 예: `1.0.0` → `1.1.0`
+4. main에 올리면 GitHub Actions(`.github/workflows/release.yml`)가 테스트, 빌드 확인을 하고 `v1.1.0` 릴리스를 만들어 `photo_sorter.html`을 붙입니다.
+
+이미 있는 버전이면 건너뜁니다. `dist/photo_sorter.html`이 코드와 다르면(빌드를 깜빡하면) 릴리스를 만들지 않고 실패합니다. GitHub의 Actions 탭에서 Release를 골라 Run workflow 버튼으로 직접 실행할 수도 있습니다.
+
+README의 내려받기 링크는 항상 최신 릴리스를 가리킵니다.
+
 ## 동작 메모
 
 - 이동하다 원본을 지우지 못하면 복사로 기록합니다. 그래서 되돌리기를 누르면 복사본이 지워집니다.
