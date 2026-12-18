@@ -86,6 +86,7 @@ const shotDir = process.argv[2];
   await page.close();
 
   await testSameFolder(browser);
+  await testAccessibility(browser);
   await browser.close();
   console.log('UI 테스트 통과');
 })().catch((e) => { console.error(e); process.exit(1); });
@@ -129,5 +130,24 @@ async function testSameFolder(browser) {
   assert.equal(await page.evaluate(() => globalThis.__dir.entries.has('2026')), true); // 빈 폴더는 지우지 않음
   assert.match(await page.textContent('#results'), /2026\/10\/.*빈 폴더/);
   if (shotDir) { await page.waitForTimeout(300); await page.screenshot({ path: path.join(shotDir, 'same.png'), fullPage: true }); }
+  await page.close();
+}
+
+// 접근성과 좁은 화면: 낭독기에 필요한 역할/이름이 있고, 320px에서도 가로 스크롤이 없다
+async function testAccessibility(browser) {
+  const page = await browser.newPage({ viewport: { width: 320, height: 800 } });
+  page.on('pageerror', (e) => { throw e; });
+  await page.goto(html);
+  const has = async (role, name) => assert.equal(await page.getByRole(role, name ? { name, exact: true } : {}).count(), 1, `${role} ${name || ''}`);
+  await has('status');
+  await has('progressbar', '진행률');
+  await has('radiogroup', '나누기');
+  await has('radiogroup', '폴더 이름');
+  await has('radiogroup', '방식');
+  await has('group', '범위');
+  await has('button', '가져올 폴더 고르기');
+  await has('button', '저장할 폴더 고르기');
+  await has('list', '결과 목록');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, '320px 가로 스크롤');
   await page.close();
 }

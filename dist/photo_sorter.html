@@ -5,15 +5,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>사진 자동 분류기</title>
   <style>
+/* 색과 간격은 여기서만 정합니다. 간격은 4px 단위를 씁니다. */
 :root {
   --bg: #f4f5f7;
   --card: #ffffff;
+  --field: #fafafa;
+  --hover: #f3f4f6;
   --text: #1f2328;
   --muted: #6b7280;
   --line: #e5e7eb;
   --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --chip: #eef2ff;
   --warn: #b45309;
+  --warn-bg: #fffbeb;
   --error: #b91c1c;
+  --error-bg: #fef2f2;
+  --radius: 8px;
 }
 
 * { box-sizing: border-box; }
@@ -29,84 +37,92 @@ body {
 .card {
   max-width: 680px;
   margin: 0 auto;
-  padding: 28px;
+  padding: 24px;
   background: var(--card);
-  border-radius: 14px;
+  border-radius: 12px;
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.08);
 }
 
 h1 { margin: 0 0 20px; font-size: 22px; }
 
-.notice {
-  padding: 10px 14px;
-  border-radius: 8px;
-  background: #fef2f2;
-  color: var(--error);
-}
+/* 키보드로 이동할 때 지금 어디 있는지 보이게 */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.notice { padding: 8px 12px; border-radius: var(--radius); background: var(--error-bg); color: var(--error); }
 
 .folders, .options {
   display: grid;
   grid-template-columns: 88px 1fr;
-  gap: 10px 12px;
+  gap: 12px;
   align-items: center;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
-.folders > label, .options > label { color: var(--muted); font-size: 14px; }
+.field { color: var(--muted); font-size: 14px; }
 
-.picker { display: flex; gap: 8px; }
+.picker { display: flex; gap: 8px; min-width: 0; }
 .path {
   flex: 1;
-  padding: 7px 10px;
+  min-width: 0;
+  padding: 8px 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  background: #fafafa;
+  border-radius: var(--radius);
+  background: var(--field);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 .path.empty { color: var(--muted); }
 
-.choices { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.choices { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
 .choices label { cursor: pointer; }
+.choices label:has(input:disabled) { color: var(--muted); cursor: default; }
 .choices small { color: var(--muted); }
 
 button {
-  padding: 7px 16px;
+  padding: 8px 16px;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  background: #fff;
+  border-radius: var(--radius);
+  background: var(--card);
   color: var(--text);
   font: inherit;
+  white-space: nowrap;
   cursor: pointer;
 }
-button:hover:not(:disabled) { background: #f3f4f6; }
+button:hover:not(:disabled) { background: var(--hover); }
 button:disabled { opacity: 0.45; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-button.primary:hover:not(:disabled) { background: #1d4ed8; }
+button.primary:hover:not(:disabled) { background: var(--accent-hover); }
 
-.actions { display: flex; justify-content: center; gap: 10px; margin: 8px 0 16px; }
+.actions { display: flex; justify-content: center; gap: 8px; margin: 8px 0 16px; }
 .actions.right { justify-content: flex-end; margin: 16px 0 0; }
 
-.progress { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
-#bar { width: 0; height: 100%; background: var(--accent); transition: width 0.15s; }
+/* 진행바: 기본 <progress>를 쓰고 모양만 맞춤 */
+#bar { display: block; width: 100%; height: 8px; border: 0; border-radius: 4px; background: var(--line); overflow: hidden; appearance: none; }
+#bar::-webkit-progress-bar { background: var(--line); }
+#bar::-webkit-progress-value { background: var(--accent); }
+#bar::-moz-progress-bar { background: var(--accent); }
 
 .status { margin: 8px 0 12px; color: var(--muted); font-size: 14px; text-align: center; }
 
-.summary { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-.chip { padding: 2px 10px; border-radius: 999px; background: #eef2ff; font-size: 13px; }
-.chip.warn { background: #fffbeb; color: var(--warn); }
+.summary { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 8px; }
+.chip { padding: 2px 12px; border-radius: 999px; background: var(--chip); font-size: 13px; }
+.chip.warn { background: var(--warn-bg); color: var(--warn); }
 
 .results {
   max-height: 320px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
   overflow-y: auto;
   border-top: 1px solid var(--line);
   font-size: 13px;
 }
+.results:empty { border-top: 0; }
 .row {
   display: grid;
   grid-template-columns: 1fr auto 1fr 80px;
   gap: 8px;
-  padding: 5px 2px;
+  padding: 4px 2px;
   border-bottom: 1px solid var(--line);
 }
 .row span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -114,37 +130,54 @@ button.primary:hover:not(:disabled) { background: #1d4ed8; }
 .row.warn .source { color: var(--warn); }
 .row.error { color: var(--error); }
 .row.stay { color: var(--muted); }
-.more { padding: 6px 2px; color: var(--muted); }
+.more { padding: 8px 2px; color: var(--muted); }
+
+/* 좁은 화면 (휴대폰, 좁은 창): 줄 제목을 위로, 결과는 두 줄로 */
+@media (max-width: 520px) {
+  body { padding: 12px 8px; }
+  .card { padding: 16px; }
+  .folders, .options { grid-template-columns: 1fr; gap: 4px; }
+  .picker, .choices { margin-bottom: 8px; }
+  .row { grid-template-columns: 1fr auto; gap: 0 8px; }
+  .row span:first-child { grid-column: 1 / -1; }
+  .row .arrow { display: none; }
+}
 </style>
 </head>
 <body>
   <main class="card">
     <h1>사진 자동 분류기</h1>
 
-    <p id="unsupported" class="notice" hidden>
+    <p id="unsupported" class="notice" role="alert" hidden>
       이 브라우저에서는 쓸 수 없어요. Chrome이나 Edge로 열어 주세요.
     </p>
 
     <section class="folders">
-      <label>가져올 폴더</label>
-      <div class="picker"><span id="srcName" class="path empty">고르지 않음</span><button id="pickSrc">고르기</button></div>
-      <label>저장할 폴더</label>
-      <div class="picker"><span id="destName" class="path empty">고르지 않음</span><button id="pickDest">고르기</button></div>
+      <span class="field" id="srcLabel">가져올 폴더</span>
+      <div class="picker">
+        <span id="srcName" class="path empty">고르지 않음</span>
+        <button id="pickSrc" aria-label="가져올 폴더 고르기">고르기</button>
+      </div>
+      <span class="field" id="destLabel">저장할 폴더</span>
+      <div class="picker">
+        <span id="destName" class="path empty">고르지 않음</span>
+        <button id="pickDest" aria-label="저장할 폴더 고르기">고르기</button>
+      </div>
     </section>
 
     <section class="options">
-      <label>나누기</label>
-      <div id="layoutOptions" class="choices"></div>
-      <label>폴더 이름</label>
-      <div id="formatOptions" class="choices"></div>
-      <label>방식</label>
-      <div class="choices">
+      <span class="field" id="layoutLabel">나누기</span>
+      <div id="layoutOptions" class="choices" role="radiogroup" aria-labelledby="layoutLabel"></div>
+      <span class="field" id="formatLabel">폴더 이름</span>
+      <div id="formatOptions" class="choices" role="radiogroup" aria-labelledby="formatLabel"></div>
+      <span class="field" id="modeLabel">방식</span>
+      <div class="choices" role="radiogroup" aria-labelledby="modeLabel">
         <label><input type="radio" name="mode" value="copy" checked> 복사 <small>원본은 그대로</small></label>
         <label><input type="radio" name="mode" value="move"> 이동</label>
         <small id="modeHint" hidden>같은 폴더라서 이동만 돼요</small>
       </div>
-      <label>범위</label>
-      <div class="choices">
+      <span class="field" id="scopeLabel">범위</span>
+      <div class="choices" role="group" aria-labelledby="scopeLabel">
         <label><input type="checkbox" id="recursive" checked> 하위 폴더까지</label>
         <label><input type="checkbox" id="videos" checked> 동영상도</label>
       </div>
@@ -155,11 +188,11 @@ button.primary:hover:not(:disabled) { background: #1d4ed8; }
       <button id="run" class="primary" disabled>정리하기</button>
     </div>
 
-    <div class="progress"><div id="bar"></div></div>
-    <p id="status" class="status">가져올 폴더와 저장할 폴더를 골라 주세요.</p>
+    <progress id="bar" max="1" value="0" aria-label="진행률"></progress>
+    <p id="status" class="status" role="status">가져올 폴더와 저장할 폴더를 골라 주세요.</p>
 
     <div id="summary" class="summary"></div>
-    <div id="results" class="results"></div>
+    <ul id="results" class="results" aria-label="결과 목록" tabindex="0"></ul>
 
     <div class="actions right">
       <button id="undo" disabled>되돌리기</button>
@@ -729,7 +762,21 @@ if (typeof module === 'object') module.exports = PS.executor;
   }
 
   function setProgress(done, total) {
-    $('bar').style.width = total ? `${(done / total) * 100}%` : '0';
+    $('bar').value = total ? done / total : 0;
+  }
+
+  // 진행 상황 알림. 글자는 0.25초에 한 번만 바꿉니다.
+  // (화면 낭독기가 파일마다 읽지 않게 하고, 파일이 많을 때 화면 갱신도 줄임)
+  function reporter(label) {
+    let last = 0;
+    return (done, total) => {
+      setProgress(done, total);
+      const now = Date.now();
+      if (done === total || now - last > 250) {
+        last = now;
+        setStatus(`${label} ${n(done)} / ${n(total)}`);
+      }
+    };
   }
 
   function refreshButtons() {
@@ -745,7 +792,15 @@ if (typeof module === 'object') module.exports = PS.executor;
     const span = document.createElement('span');
     span.textContent = text;
     if (className) span.className = className;
+    if (className === 'arrow') span.setAttribute('aria-hidden', 'true');
     return span;
+  }
+
+  function makeRow(className, ...cells) {
+    const row = document.createElement('li');
+    row.className = 'row' + (className ? ' ' + className : '');
+    row.append(...cells);
+    return row;
   }
 
   function showPlan(plan) {
@@ -775,36 +830,31 @@ if (typeof module === 'object') module.exports = PS.executor;
     results.replaceChildren();
     const limit = PS.config.previewRowLimit;
     for (const item of plan.slice(0, limit)) {
-      const row = document.createElement('div');
-      row.className = 'row' + (item.stay ? ' stay' : PS.dateReader.isReliable(item.source) ? '' : ' warn');
-      row.append(
+      results.append(makeRow(
+        item.stay ? 'stay' : PS.dateReader.isReliable(item.source) ? '' : 'warn',
         cell([...item.path, item.name].join('/')),
         cell('→', 'arrow'),
         cell(item.stay ? '그대로' : item.folders.join('/') + '/'),
         cell(PS.dateReader.labelOf(item.source), 'source'),
-      );
-      results.append(row);
+      ));
     }
     if (plan.length > limit) {
-      results.append(cell(`그 밖에 ${n(plan.length - limit)}개 더`, 'more'));
+      const more = document.createElement('li');
+      more.className = 'more';
+      more.textContent = `그 밖에 ${n(plan.length - limit)}개 더`;
+      results.append(more);
     }
   }
 
   function showErrors(errors) {
     for (const e of errors) {
-      const row = document.createElement('div');
-      row.className = 'row error';
-      row.append(cell(e.name), cell('✕', 'arrow'), cell(e.message), cell('실패', 'source'));
-      $('results').prepend(row);
+      $('results').prepend(makeRow('error', cell(e.name), cell('✕', 'arrow'), cell(e.message), cell('실패', 'source')));
     }
   }
 
   function showEmptyDirs(paths) {
     for (const path of paths) {
-      const row = document.createElement('div');
-      row.className = 'row stay';
-      row.append(cell(path + '/'), cell(''), cell('남겨 둠'), cell('빈 폴더', 'source'));
-      $('results').append(row);
+      $('results').append(makeRow('stay', cell(path + '/'), cell('', 'arrow'), cell('남겨 둠'), cell('빈 폴더', 'source')));
     }
   }
 
@@ -857,10 +907,7 @@ if (typeof module === 'object') module.exports = PS.executor;
       return null;
     }
     const options = { layout: getLayout(), format: getFormat(), inPlace: state.same };
-    const plan = await PS.planner.buildPlan(photos, options, (done, total) => {
-      setProgress(done, total);
-      setStatus(`날짜 읽는 중… ${n(done)} / ${n(total)}`);
-    });
+    const plan = await PS.planner.buildPlan(photos, options, reporter('날짜 읽는 중…'));
     state.plan = plan;
     state.planKey = settingsKey();
     showPlan(plan);
@@ -869,6 +916,7 @@ if (typeof module === 'object') module.exports = PS.executor;
 
   async function runTask(task) {
     state.busy = true;
+    $('results').setAttribute('aria-busy', 'true');
     refreshButtons();
     try {
       await task();
@@ -876,6 +924,7 @@ if (typeof module === 'object') module.exports = PS.executor;
       setStatus('문제가 생겼어요. ' + e.message, true);
     } finally {
       state.busy = false;
+      $('results').removeAttribute('aria-busy');
       refreshButtons();
     }
   }
@@ -898,10 +947,8 @@ if (typeof module === 'object') module.exports = PS.executor;
       const plan = state.plan && state.planKey === settingsKey() ? state.plan : await makePlan();
       if (!plan) return;
 
-      const { log, errors, stayed } = await PS.executor.executePlan(plan, state.dest, mode, (done, total) => {
-        setProgress(done, total);
-        setStatus(`${mode === 'move' ? '옮기는' : '복사하는'} 중… ${n(done)} / ${n(total)}`);
-      });
+      const { log, errors, stayed } = await PS.executor.executePlan(plan, state.dest, mode,
+        reporter(mode === 'move' ? '옮기는 중…' : '복사하는 중…'));
       state.lastLog = log;
       invalidatePlan(); // 파일이 바뀌었으니 다음 작업 때 다시 읽음
       showErrors(errors);
@@ -925,10 +972,7 @@ if (typeof module === 'object') module.exports = PS.executor;
       : `방금 복사한 ${count}개를 지울까요? 원본은 그대로 있어요.`;
     if (!confirm(question)) return;
     runTask(async () => {
-      const { errors } = await PS.executor.undo(state.lastLog, (done, total) => {
-        setProgress(done, total);
-        setStatus(`되돌리는 중… ${n(done)} / ${n(total)}`);
-      });
+      const { errors } = await PS.executor.undo(state.lastLog, reporter('되돌리는 중…'));
       state.lastLog = null;
       $('summary').replaceChildren();
       $('results').replaceChildren();

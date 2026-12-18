@@ -29,7 +29,21 @@
   }
 
   function setProgress(done, total) {
-    $('bar').style.width = total ? `${(done / total) * 100}%` : '0';
+    $('bar').value = total ? done / total : 0;
+  }
+
+  // 진행 상황 알림. 글자는 0.25초에 한 번만 바꿉니다.
+  // (화면 낭독기가 파일마다 읽지 않게 하고, 파일이 많을 때 화면 갱신도 줄임)
+  function reporter(label) {
+    let last = 0;
+    return (done, total) => {
+      setProgress(done, total);
+      const now = Date.now();
+      if (done === total || now - last > 250) {
+        last = now;
+        setStatus(`${label} ${n(done)} / ${n(total)}`);
+      }
+    };
   }
 
   function refreshButtons() {
@@ -45,7 +59,15 @@
     const span = document.createElement('span');
     span.textContent = text;
     if (className) span.className = className;
+    if (className === 'arrow') span.setAttribute('aria-hidden', 'true');
     return span;
+  }
+
+  function makeRow(className, ...cells) {
+    const row = document.createElement('li');
+    row.className = 'row' + (className ? ' ' + className : '');
+    row.append(...cells);
+    return row;
   }
 
   function showPlan(plan) {
@@ -75,36 +97,31 @@
     results.replaceChildren();
     const limit = PS.config.previewRowLimit;
     for (const item of plan.slice(0, limit)) {
-      const row = document.createElement('div');
-      row.className = 'row' + (item.stay ? ' stay' : PS.dateReader.isReliable(item.source) ? '' : ' warn');
-      row.append(
+      results.append(makeRow(
+        item.stay ? 'stay' : PS.dateReader.isReliable(item.source) ? '' : 'warn',
         cell([...item.path, item.name].join('/')),
         cell('→', 'arrow'),
         cell(item.stay ? '그대로' : item.folders.join('/') + '/'),
         cell(PS.dateReader.labelOf(item.source), 'source'),
-      );
-      results.append(row);
+      ));
     }
     if (plan.length > limit) {
-      results.append(cell(`그 밖에 ${n(plan.length - limit)}개 더`, 'more'));
+      const more = document.createElement('li');
+      more.className = 'more';
+      more.textContent = `그 밖에 ${n(plan.length - limit)}개 더`;
+      results.append(more);
     }
   }
 
   function showErrors(errors) {
     for (const e of errors) {
-      const row = document.createElement('div');
-      row.className = 'row error';
-      row.append(cell(e.name), cell('✕', 'arrow'), cell(e.message), cell('실패', 'source'));
-      $('results').prepend(row);
+      $('results').prepend(makeRow('error', cell(e.name), cell('✕', 'arrow'), cell(e.message), cell('실패', 'source')));
     }
   }
 
   function showEmptyDirs(paths) {
     for (const path of paths) {
-      const row = document.createElement('div');
-      row.className = 'row stay';
-      row.append(cell(path + '/'), cell(''), cell('남겨 둠'), cell('빈 폴더', 'source'));
-      $('results').append(row);
+      $('results').append(makeRow('stay', cell(path + '/'), cell('', 'arrow'), cell('남겨 둠'), cell('빈 폴더', 'source')));
     }
   }
 
@@ -157,10 +174,7 @@
       return null;
     }
     const options = { layout: getLayout(), format: getFormat(), inPlace: state.same };
-    const plan = await PS.planner.buildPlan(photos, options, (done, total) => {
-      setProgress(done, total);
-      setStatus(`날짜 읽는 중… ${n(done)} / ${n(total)}`);
-    });
+    const plan = await PS.planner.buildPlan(photos, options, reporter('날짜 읽는 중…'));
     state.plan = plan;
     state.planKey = settingsKey();
     showPlan(plan);
@@ -169,6 +183,7 @@
 
   async function runTask(task) {
     state.busy = true;
+    $('results').setAttribute('aria-busy', 'true');
     refreshButtons();
     try {
       await task();
@@ -176,6 +191,7 @@
       setStatus('문제가 생겼어요. ' + e.message, true);
     } finally {
       state.busy = false;
+      $('results').removeAttribute('aria-busy');
       refreshButtons();
     }
   }
@@ -198,10 +214,8 @@
       const plan = state.plan && state.planKey === settingsKey() ? state.plan : await makePlan();
       if (!plan) return;
 
-      const { log, errors, stayed } = await PS.executor.executePlan(plan, state.dest, mode, (done, total) => {
-        setProgress(done, total);
-        setStatus(`${mode === 'move' ? '옮기는' : '복사하는'} 중… ${n(done)} / ${n(total)}`);
-      });
+      const { log, errors, stayed } = await PS.executor.executePlan(plan, state.dest, mode,
+        reporter(mode === 'move' ? '옮기는 중…' : '복사하는 중…'));
       state.lastLog = log;
       invalidatePlan(); // 파일이 바뀌었으니 다음 작업 때 다시 읽음
       showErrors(errors);
@@ -225,10 +239,7 @@
       : `방금 복사한 ${count}개를 지울까요? 원본은 그대로 있어요.`;
     if (!confirm(question)) return;
     runTask(async () => {
-      const { errors } = await PS.executor.undo(state.lastLog, (done, total) => {
-        setProgress(done, total);
-        setStatus(`되돌리는 중… ${n(done)} / ${n(total)}`);
-      });
+      const { errors } = await PS.executor.undo(state.lastLog, reporter('되돌리는 중…'));
       state.lastLog = null;
       $('summary').replaceChildren();
       $('results').replaceChildren();
