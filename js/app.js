@@ -327,11 +327,7 @@
   }
 
   function onUndo() {
-    const count = n(state.lastLog.length);
-    const question = state.lastLog[0].mode === 'move'
-      ? `방금 옮긴 ${count}개를 원래 자리로 돌려놓을까요?`
-      : `방금 복사한 ${count}개를 지울까요? 원본은 그대로 있어요.`;
-    if (!confirm(question)) return;
+    if (!confirm(PS.executor.undoQuestion(state.lastLog))) return;
     runTask(async () => {
       const { errors } = await PS.executor.undo(state.lastLog, reporter('되돌리는 중…'));
       state.lastLog = null;

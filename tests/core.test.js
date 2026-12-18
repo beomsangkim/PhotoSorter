@@ -451,3 +451,68 @@ test('미리보기도 멈출 수 있다', async () => {
   const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'korean' }, undefined, stop.signal);
   assert.ok(plan === null, "멈췄으면 계획 없음");
 });
+
+// ---- 외부 리뷰에서 확인한 버그 ------------------------------------------
+test('쓰는 도중 실패해도 빈 파일을 남기지 않는다 (쓰기를 취소하고 지움)', async () => {
+  const src = new FakeDir('src').addFile('a.jpg', makeJpegWithExif('2026:10:01 10:00:00'));
+  const dest = new FakeDir('dest');
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'korean' });
+  const realGet = FakeDir.prototype.getFileHandle;
+  FakeDir.prototype.getFileHandle = async function (name, opts) {
+    const h = await realGet.call(this, name, opts);
+    if (opts && opts.create) {
+      const realCreate = h.createWritable;
+      h.createWritable = async function () {
+        const w = await realCreate.call(this);
+        w.write = async () => { throw new Error('디스크 가득 참'); };
+        return w;
+      };
+    }
+    return h;
+  };
+  try {
+    const { errors } = await executor.executePlan(plan, dest, 'copy');
+    assert.equal(errors.length, 1);
+  } finally {
+    FakeDir.prototype.getFileHandle = realGet;
+  }
+  assert.deepEqual(dest.listFiles(), []);
+});
+
+test('되돌리기 확인 문구는 이동과 복사가 섞여도 맞게 말한다', () => {
+  const q = executor.undoQuestion;
+  const log = (modes) => modes.map((mode) => ({ mode }));
+  assert.equal(q(log(['move', 'move'])), '방금 옮긴 2개를 원래 자리로 돌려놓을까요?');
+  assert.equal(q(log(['copy'])), '방금 복사한 1개를 지울까요? 원본은 그대로 있어요.');
+  assert.equal(q(log(['copy', 'move', 'move'])), '방금 옮긴 2개는 원래 자리로 돌려놓고, 복사만 된 1개는 지울까요? 원본은 그대로 있어요.');
+});
+
+test('같은 이름이 셋 이상이어도 내용이 같은 파일은 하나만 저장한다', async () => {
+  const A = makeJpegWithExif('2023:05:12 10:00:00');
+  const B = makeJpegWithExif('2023:05:13 10:00:00');
+  const src = new FakeDir('src').addFile('a/IMG_1.jpg', A).addFile('b/IMG_1.jpg', B).addFile('c/IMG_1.jpg', B);
+  const dest = new FakeDir('dest');
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'korean' });
+  const { skipped } = await executor.executePlan(plan, dest, 'copy');
+  assert.equal(skipped, 1);
+  assert.equal(dest.listFiles().length, 2);
+});
+
+test('이름만 같은 다른 사진을 다시 정리해도 (2)가 생기지 않는다', async () => {
+  const A = makeJpegWithExif('2023:05:12 10:00:00');
+  const B = makeJpegWithExif('2023:05:13 10:00:00');
+  const src = new FakeDir('src').addFile('a/IMG_1.jpg', A).addFile('b/IMG_1.jpg', B);
+  const dest = new FakeDir('dest');
+  const opt = { layout: 'month', format: 'korean' };
+  await executor.executePlan(await planner.buildPlan(await planner.scanPhotos(src), opt), dest, 'copy');
+  const { skipped, log } = await executor.executePlan(await planner.buildPlan(await planner.scanPhotos(src), opt), dest, 'copy');
+  assert.equal(skipped, 2);
+  assert.equal(log.length, 0);
+  assert.deepEqual(dest.listFiles(), ['2023년/5월/IMG_1 (1).jpg', '2023년/5월/IMG_1.jpg']);
+});
+
+test('파일명 날짜: 시분초 뒤에 밀리초가 붙어도 읽는다', () => {
+  assert.deepEqual(dateReader.readFilenameDate('20230512143000123.jpg'), MAY_12);
+  assert.deepEqual(dateReader.readFilenameDate('IMG_20230512143000.jpg'), MAY_12);
+  assert.equal(dateReader.readFilenameDate('2023051214300012345.jpg'), null, '숫자가 너무 길면 날짜로 보지 않음');
+});

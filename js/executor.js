@@ -28,19 +28,16 @@ var PS = globalThis.PS || (globalThis.PS = {});
     }
   }
 
-  // "photo.jpg"가 있으면 "photo (1).jpg", "photo (2).jpg" ... 순서로 빈 이름을 찾습니다.
-  // 여러 파일을 동시에 처리하므로, 고른 이름은 reserved에 먼저 적어 두어 두 파일이 같은 이름을 잡지 않게 합니다.
-  // nameIsFree: 방금 확인해서 name이 비어 있는 걸 알면 다시 찾지 않습니다.
-  async function uniqueName(dir, name, reserved = new Set(), nameIsFree = false) {
+  // "photo.jpg", "photo (1).jpg", "photo (2).jpg" ... 순서의 n번째 이름
+  function nthName(name, n) {
+    if (!n) return name;
     const dot = name.lastIndexOf('.');
-    const base = dot > 0 ? name.slice(0, dot) : name;
-    const ext = dot > 0 ? name.slice(dot) : '';
-    for (let n = 0; ; n++) {
-      const candidate = n ? `${base} (${n})${ext}` : name;
-      if (reserved.has(candidate)) continue;
-      reserved.add(candidate);
-      if ((!n && nameIsFree) || !await exists(dir, candidate)) return candidate;
-    }
+    return dot > 0 ? `${name.slice(0, dot)} (${n})${name.slice(dot)}` : `${name} (${n})`;
+  }
+
+  // 빈 이름을 찾습니다. (되돌리기에서 원래 자리로 돌려놓을 때 씀)
+  async function uniqueName(dir, name) {
+    for (let n = 0; ; n++) if (!await exists(dir, nthName(name, n))) return nthName(name, n);
   }
 
   // 같은 파일인지: 크기가 같고 앞뒤 64KB가 같으면 같은 파일로 봅니다.
@@ -56,24 +53,44 @@ var PS = globalThis.PS || (globalThis.PS = {});
     return true;
   }
 
-  // 저장할 폴더에 같은 이름의 같은 파일이 이미 있는지. 같으면 true, 이름이 비어 있으면 null
-  async function alreadyThere(dir, name, file) {
-    try {
-      return await sameContent(file, await (await dir.getFileHandle(name)).getFile());
-    } catch (e) {
-      return e.name === 'NotFoundError' ? null : false; // false: 폴더이거나 읽을 수 없음
+  // 저장할 이름 정하기. 같은 파일이 이미 있으면 null(건너뜀)을 돌려줍니다.
+  // "photo.jpg", "photo (1).jpg" ... 를 차례로 보면서, 그 자리에 있는 파일(또는 이번 작업에서 그 이름을
+  // 먼저 차지한 파일)과 내용이 같으면 건너뛰고, 다르면 다음 이름, 비어 있으면 그 이름을 씁니다.
+  // slots: 이 폴더의 이름별 자리 { file: 그 자리 파일(Promise, 비었으면 null), taken }. 동시에 처리하는 파일끼리 나눠 씁니다.
+  const diskFile = (dir, name) => dir.getFileHandle(name).then((h) => h.getFile(), (e) => {
+    if (e.name === 'NotFoundError') return null;
+    if (e.name === 'TypeMismatchError') return { size: -1 }; // 같은 이름의 폴더: 다른 파일로 봄
+    throw e;
+  });
+
+  async function placeName(dir, name, file, slots) {
+    for (let n = 0; ; n++) {
+      const candidate = nthName(name, n);
+      let slot = slots.get(candidate);
+      if (!slot) slots.set(candidate, slot = { file: diskFile(dir, candidate), taken: false });
+      let occupant = await slot.file;
+      if (!occupant && !slot.taken) { // 비어 있음: 이 파일이 차지
+        slot.taken = true;
+        slot.file = Promise.resolve(file);
+        return candidate;
+      }
+      if (!occupant) occupant = await slot.file; // 다른 파일이 방금 차지함
+      if (await sameContent(file, occupant)) return null;
     }
   }
 
   async function copyFile(fileHandle, destDir, destName, file) {
     file = file || await fileHandle.getFile();
     const target = await destDir.getFileHandle(destName, { create: true });
+    let writable;
     try {
-      const writable = await target.createWritable();
+      writable = await target.createWritable();
       await writable.write(file);
       await writable.close();
     } catch (e) {
-      await destDir.removeEntry(destName).catch(() => {}); // 만들다 만 빈 파일을 남기지 않음
+      // 만들다 만 파일을 남기지 않음. 쓰는 중인 파일은 지울 수 없어서 쓰기를 먼저 취소합니다.
+      if (writable) await writable.abort().catch(() => {});
+      await destDir.removeEntry(destName).catch(() => {});
       throw e;
     }
     return target;
@@ -111,8 +128,7 @@ var PS = globalThis.PS || (globalThis.PS = {});
     let stayed = 0;
     let skipped = 0;
     const dirCache = new Map();
-    const reservedByDir = new Map(); // 폴더별로 이번 작업에서 이미 고른 이름
-    const firstByDir = new Map();    // 폴더별로 이번 작업에서 처음 들어간 파일 (이름 → File)
+    const slotsByDir = new Map(); // 폴더별 이름 자리 (placeName 참고)
     let done = 0;
     await PS.runPool(plan, 8, async (item) => {
       if (item.stay) {
@@ -130,20 +146,14 @@ var PS = globalThis.PS || (globalThis.PS = {});
             onProgress(++done, plan.length);
             return;
           }
-          // 같은 파일이 이미 있거나, 이번 작업에서 같은 파일이 먼저 들어갔으면 건너뜀
           const file = await item.handle.getFile();
-          if (!firstByDir.has(key)) firstByDir.set(key, new Map());
-          const first = firstByDir.get(key);
-          const twin = first.get(item.name);
-          if (!twin) first.set(item.name, file);
-          const there = twin && await sameContent(file, twin) || await alreadyThere(destDir, item.name, file);
-          if (there) {
+          if (!slotsByDir.has(key)) slotsByDir.set(key, new Map());
+          destName = await placeName(destDir, item.name, file, slotsByDir.get(key));
+          if (!destName) { // 같은 파일이 이미 있음
             skipped++;
             onProgress(++done, plan.length);
             return;
           }
-          if (!reservedByDir.has(key)) reservedByDir.set(key, new Set());
-          destName = await uniqueName(destDir, item.name, reservedByDir.get(key), there === null);
           if (mode === 'move') {
             await moveFile(item.handle, item.parent, destDir, destName, file);
           } else {
@@ -186,7 +196,17 @@ var PS = globalThis.PS || (globalThis.PS = {});
     return { errors };
   }
 
-  PS.executor = { executePlan, undo, uniqueName };
+  // 되돌리기 전에 물어볼 문구. 이동 중 원본을 못 지운 파일은 복사로 기록되므로 섞일 수 있습니다.
+  function undoQuestion(log) {
+    const moved = log.filter((item) => item.mode === 'move').length;
+    const copied = log.length - moved;
+    const n = (count) => count.toLocaleString();
+    if (!copied) return `방금 옮긴 ${n(moved)}개를 원래 자리로 돌려놓을까요?`;
+    if (!moved) return `방금 복사한 ${n(copied)}개를 지울까요? 원본은 그대로 있어요.`;
+    return `방금 옮긴 ${n(moved)}개는 원래 자리로 돌려놓고, 복사만 된 ${n(copied)}개는 지울까요? 원본은 그대로 있어요.`;
+  }
+
+  PS.executor = { executePlan, undo, uniqueName, undoQuestion };
 })();
 
 if (typeof module === 'object') module.exports = PS.executor;

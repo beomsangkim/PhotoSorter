@@ -17,14 +17,19 @@
     async getFile() {
       return new File([this.bytes], this.name, { lastModified: this.lastModified });
     }
+    // 진짜 브라우저처럼, 쓰는 중(close나 abort 전)인 파일은 지울 수 없습니다.
     async createWritable() {
       const chunks = [];
+      this.writing = (this.writing || 0) + 1;
+      const done = () => { this.writing--; };
       return {
         write: async (data) => { chunks.push(new Uint8Array(await new Blob([data]).arrayBuffer())); },
         close: async () => {
           this.bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
           this.lastModified = Date.now();
+          done();
         },
+        abort: async () => done(),
       };
     }
     async isSameEntry(other) { return other === this; }
@@ -60,7 +65,10 @@
       return file;
     }
     async removeEntry(name) {
-      if (!this.entries.delete(name)) throw fsError('NotFoundError', name);
+      const e = this.entries.get(name);
+      if (!e) throw fsError('NotFoundError', name);
+      if (e.writing) throw fsError('NoModificationAllowedError', name);
+      this.entries.delete(name);
     }
     async isSameEntry(other) { return other === this; }
     async queryPermission() { return 'granted'; }
