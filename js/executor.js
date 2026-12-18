@@ -4,10 +4,17 @@
 var PS = globalThis.PS || (globalThis.PS = {});
 
 (function () {
-  async function getSubDir(root, folders) {
-    let dir = root;
-    for (const name of folders) dir = await dir.getDirectoryHandle(name, { create: true });
-    return dir;
+  // 한 번 찾은 폴더는 cache에 기억해 두고 다시 씁니다.
+  async function getSubDir(root, folders, cache) {
+    const key = folders.join('/');
+    if (!cache.has(key)) {
+      cache.set(key, (async () => {
+        let dir = root;
+        for (const name of folders) dir = await dir.getDirectoryHandle(name, { create: true });
+        return dir;
+      })());
+    }
+    return cache.get(key);
   }
 
   async function exists(dir, name) {
@@ -22,13 +29,15 @@ var PS = globalThis.PS || (globalThis.PS = {});
   }
 
   // "photo.jpg"가 있으면 "photo (1).jpg", "photo (2).jpg" ... 순서로 빈 이름을 찾습니다.
-  async function uniqueName(dir, name) {
-    if (!await exists(dir, name)) return name;
+  // 여러 파일을 동시에 처리하므로, 고른 이름은 reserved에 먼저 적어 두어 두 파일이 같은 이름을 잡지 않게 합니다.
+  async function uniqueName(dir, name, reserved = new Set()) {
     const dot = name.lastIndexOf('.');
     const base = dot > 0 ? name.slice(0, dot) : name;
     const ext = dot > 0 ? name.slice(dot) : '';
-    for (let n = 1; ; n++) {
-      const candidate = `${base} (${n})${ext}`;
+    for (let n = 0; ; n++) {
+      const candidate = n ? `${base} (${n})${ext}` : name;
+      if (reserved.has(candidate)) continue;
+      reserved.add(candidate);
       if (!await exists(dir, candidate)) return candidate;
     }
   }
@@ -36,9 +45,14 @@ var PS = globalThis.PS || (globalThis.PS = {});
   async function copyFile(fileHandle, destDir, destName) {
     const file = await fileHandle.getFile();
     const target = await destDir.getFileHandle(destName, { create: true });
-    const writable = await target.createWritable();
-    await writable.write(file);
-    await writable.close();
+    try {
+      const writable = await target.createWritable();
+      await writable.write(file);
+      await writable.close();
+    } catch (e) {
+      await destDir.removeEntry(destName).catch(() => {}); // 만들다 만 빈 파일을 남기지 않음
+      throw e;
+    }
     return target;
   }
 
@@ -54,7 +68,13 @@ var PS = globalThis.PS || (globalThis.PS = {});
       }
     }
     await copyFile(fileHandle, destDir, destName);
-    await srcDir.removeEntry(fileHandle.name);
+    try {
+      await srcDir.removeEntry(fileHandle.name);
+    } catch (e) {
+      // 복사는 됐는데 원본을 못 지웠음. 되돌리기가 복사본을 지울 수 있게 표시해서 알립니다.
+      e.copiedOnly = true;
+      throw e;
+    }
   }
 
   // mode: 'copy' | 'move'
@@ -64,27 +84,44 @@ var PS = globalThis.PS || (globalThis.PS = {});
     const log = [];
     const errors = [];
     let stayed = 0;
-    for (let i = 0; i < plan.length; i++) {
-      const item = plan[i];
+    const dirCache = new Map();
+    const reservedByDir = new Map(); // 폴더별로 이번 작업에서 이미 고른 이름
+    let done = 0;
+    await PS.runPool(plan, 8, async (item) => {
       if (item.stay) {
         stayed++;
-        onProgress(i + 1, plan.length);
-        continue;
-      }
-      try {
-        const destDir = await getSubDir(destRoot, item.folders);
-        const destName = await uniqueName(destDir, item.name);
-        if (mode === 'move') {
-          await moveFile(item.handle, item.parent, destDir, destName);
-        } else {
-          await copyFile(item.handle, destDir, destName);
+      } else if (item.error) {
+        errors.push({ name: item.name, message: '파일을 읽지 못했어요. ' + item.error });
+      } else {
+        let destDir, destName;
+        try {
+          const key = item.folders.join('/');
+          destDir = await getSubDir(destRoot, item.folders, dirCache);
+          // 이미 그 폴더에 있는 파일 (저장할 폴더가 가져올 폴더의 상위 폴더일 때 생김)
+          if (await destDir.isSameEntry(item.parent)) {
+            stayed++;
+            onProgress(++done, plan.length);
+            return;
+          }
+          if (!reservedByDir.has(key)) reservedByDir.set(key, new Set());
+          destName = await uniqueName(destDir, item.name, reservedByDir.get(key));
+          if (mode === 'move') {
+            await moveFile(item.handle, item.parent, destDir, destName);
+          } else {
+            await copyFile(item.handle, destDir, destName);
+          }
+          log.push({ mode, srcDir: item.parent, srcName: item.name, destDir, destName });
+        } catch (e) {
+          if (e.copiedOnly) {
+            log.push({ mode: 'copy', srcDir: item.parent, srcName: item.name, destDir, destName });
+            errors.push({ name: item.name, message: '원본을 지우지 못해서 복사만 했어요.' });
+          } else {
+            errors.push({ name: item.name, message: e.message });
+          }
         }
-        log.push({ mode, srcDir: item.parent, srcName: item.name, destDir, destName });
-      } catch (e) {
-        errors.push({ name: item.name, message: e.message });
       }
-      onProgress(i + 1, plan.length);
-    }
+      onProgress(++done, plan.length);
+    });
     return { log, errors, stayed };
   }
 

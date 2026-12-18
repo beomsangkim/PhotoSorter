@@ -7,11 +7,14 @@
 var PS = globalThis.PS || (globalThis.PS = {});
 
 (function () {
+  const extOf = (name) => {
+    const dot = name.lastIndexOf('.');
+    return dot < 0 ? '' : name.slice(dot + 1).toLowerCase();
+  };
+
   // 파일 종류: 'photo' | 'video' | null
   function mediaKind(name) {
-    const dot = name.lastIndexOf('.');
-    if (dot < 0) return null;
-    const ext = name.slice(dot + 1).toLowerCase();
+    const ext = extOf(name);
     if (PS.config.photoExtensions.includes(ext)) return 'photo';
     if (PS.config.videoExtensions.includes(ext)) return 'video';
     return null;
@@ -105,9 +108,19 @@ var PS = globalThis.PS || (globalThis.PS = {});
     return null;
   }
 
+  // 형식별로 앞부분을 얼마나 읽을지. 여기 없는 형식(png, gif, bmp)은 EXIF를 찾지 않습니다.
+  // JPEG의 EXIF(APP1)는 규격상 64KB를 넘지 않고 파일 맨 앞쪽에 있습니다.
+  const EXIF_READ_BYTES = { jpg: 128 * 1024, jpeg: 128 * 1024, heic: 256 * 1024, heif: 256 * 1024, webp: 256 * 1024, tif: 256 * 1024, tiff: 256 * 1024, dng: 256 * 1024 };
+  // HEIC와 WebP는 EXIF가 파일 뒤쪽에 있을 수 있어서, 앞에서 못 찾으면 파일 전체를 봅니다.
+  const EXIF_ANYWHERE = ['heic', 'heif', 'webp'];
+  const FULL_SCAN_MAX = 64 * 1024 * 1024;
+
   async function readExifDate(file) {
-    const buf = await file.slice(0, PS.config.exifScanBytes).arrayBuffer();
-    return readExifDateFromBytes(new Uint8Array(buf));
+    const ext = extOf(file.name);
+    const limit = EXIF_READ_BYTES[ext];
+    const date = readExifDateFromBytes(new Uint8Array(await file.slice(0, limit).arrayBuffer()));
+    if (date || !EXIF_ANYWHERE.includes(ext) || file.size <= limit || file.size > FULL_SCAN_MAX) return date;
+    return readExifDateFromBytes(new Uint8Array(await file.arrayBuffer()));
   }
 
   // ---- 2. 동영상 정보 (MP4, MOV, M4V, 3GP) -----------------------------
@@ -218,9 +231,9 @@ var PS = globalThis.PS || (globalThis.PS = {});
   // match: 이 방법을 쓸 파일인지 (없으면 모든 파일)
   // reliable: 촬영 시각을 직접 읽는 믿을 만한 방법인지 (아니면 미리보기에 주황색 표시)
   // label: 화면에 보여줄 이름
-  const isIsoVideo = (file) => ISO_VIDEO_EXTENSIONS.includes(file.name.split('.').pop().toLowerCase());
+  const isIsoVideo = (file) => ISO_VIDEO_EXTENSIONS.includes(extOf(file.name));
   const READERS = [
-    { name: 'EXIF',     label: '찍은 날짜',   reliable: true, match: (file) => mediaKind(file.name) === 'photo', read: readExifDate },
+    { name: 'EXIF',     label: '찍은 날짜',   reliable: true, match: (file) => extOf(file.name) in EXIF_READ_BYTES, read: readExifDate },
     { name: '영상정보', label: '찍은 날짜',   reliable: true, match: isIsoVideo, read: readVideoDate },
     { name: '파일명',   label: '파일 이름',   read: async (file) => readFilenameDate(file.name) },
     { name: '수정일',   label: '수정한 날짜', read: async (file) => readModifiedDate(file) },

@@ -5,6 +5,7 @@
   "scripts": {
     "test": "node --test tests/core.test.js",
     "build": "node build.js",
-    "test:ui": "node build.js && node tests/ui.e2e.js"
+    "test:ui": "node build.js && node tests/ui.e2e.js",
+    "bench": "node build.js && node tests/perf.bench.js"
   }
 }

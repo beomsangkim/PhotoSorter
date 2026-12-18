@@ -92,17 +92,19 @@
 
     const stayCount = plan.filter((item) => item.stay).length;
     if (stayCount) chip(`이미 제자리 ${n(stayCount)}`);
+    const errorCount = plan.filter((item) => item.error).length;
+    if (errorCount) chip(`읽지 못함 ${n(errorCount)}`, true);
 
     const results = $('results');
     results.replaceChildren();
     const limit = PS.config.previewRowLimit;
     for (const item of plan.slice(0, limit)) {
       results.append(makeRow(
-        item.stay ? 'stay' : PS.dateReader.isReliable(item.source) ? '' : 'warn',
+        item.error ? 'error' : item.stay ? 'stay' : PS.dateReader.isReliable(item.source) ? '' : 'warn',
         cell([...item.path, item.name].join('/')),
         cell('→', 'arrow'),
-        cell(item.stay ? '그대로' : item.folders.join('/') + '/'),
-        cell(PS.dateReader.labelOf(item.source), 'source'),
+        cell(item.error ? '건너뜀' : item.stay ? '그대로' : item.folders.join('/') + '/'),
+        cell(item.error ? '읽지 못함' : PS.dateReader.labelOf(item.source), 'source'),
       ));
     }
     if (plan.length > limit) {
@@ -166,17 +168,20 @@
 
   // ---- 작업 ------------------------------------------------------------
   async function makePlan() {
+    // 설정은 시작할 때 한 번만 읽습니다. 도중에 바꿔도 이번 계획에는 섞이지 않습니다.
+    const key = settingsKey();
+    const videos = getVideos();
+    const options = { layout: getLayout(), format: getFormat(), inPlace: state.same };
     setStatus('파일 찾는 중…');
     setProgress(0, 0);
-    const photos = await PS.planner.scanPhotos(state.src, { recursive: getRecursive(), videos: getVideos(), skipDir: state.dest });
+    const photos = await PS.planner.scanPhotos(state.src, { recursive: getRecursive(), videos, skipDir: state.dest });
     if (photos.length === 0) {
-      setStatus(getVideos() ? '가져올 폴더에 사진이나 동영상이 없어요.' : '가져올 폴더에 사진이 없어요.', true);
+      setStatus(videos ? '가져올 폴더에 사진이나 동영상이 없어요.' : '가져올 폴더에 사진이 없어요.', true);
       return null;
     }
-    const options = { layout: getLayout(), format: getFormat(), inPlace: state.same };
     const plan = await PS.planner.buildPlan(photos, options, reporter('날짜 읽는 중…'));
     state.plan = plan;
-    state.planKey = settingsKey();
+    state.planKey = key;
     showPlan(plan);
     return plan;
   }
@@ -199,17 +204,23 @@
   function onPreview() {
     runTask(async () => {
       const plan = await makePlan();
-      if (plan) setStatus('이렇게 정리돼요. 아직 아무 파일도 옮기지 않았어요.');
+      if (!plan) return;
+      // 복사하거나 다른 드라이브로 옮기면 파일의 수정한 날짜가 오늘로 바뀝니다.
+      const byMtime = plan.filter((item) => item.source === '수정일').length;
+      setStatus('이렇게 정리돼요. 아직 아무 파일도 옮기지 않았어요.' +
+        (byMtime ? ` ${n(byMtime)}개는 수정한 날짜로 정했는데, 복사하면 그 날짜가 오늘로 바뀌어요.` : ''));
     });
   }
 
   function onRun() {
     runTask(async () => {
       const mode = getMode();
-      if (!await ensurePermission(state.dest, 'readwrite')) return setStatus('저장할 폴더에 쓰기를 허용해 주세요.', true);
+      // 브라우저는 클릭 한 번에 허락 창을 하나만 띄워 줍니다. 저장할 폴더는 고를 때 이미 허용됐으니,
+      // 이동할 때 필요한 가져올 폴더 권한을 먼저 묻습니다.
       if (mode === 'move' && !await ensurePermission(state.src, 'readwrite')) {
         return setStatus('이동하려면 가져올 폴더에도 쓰기를 허용해 주세요.', true);
       }
+      if (!await ensurePermission(state.dest, 'readwrite')) return setStatus('저장할 폴더에 쓰기를 허용해 주세요.', true);
 
       const plan = state.plan && state.planKey === settingsKey() ? state.plan : await makePlan();
       if (!plan) return;

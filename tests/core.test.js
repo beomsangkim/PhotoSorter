@@ -243,3 +243,90 @@ test('빈 폴더 찾기: 파일이 있는 폴더는 비어 있지 않다', async
   await dir.getDirectoryHandle('c', { create: true });
   assert.deepEqual(await planner.findEmptyDirs(dir), ['a/빈', 'c']);
 });
+
+test('동시에 처리해도 같은 이름 파일을 덮어쓰지 않는다', async () => {
+  const src = new FakeDir('src');
+  for (let i = 0; i < 20; i++) src.addFile(`d${i}/a.jpg`, makeJpegWithExif('2023:05:12 10:00:00'));
+  const dest = new FakeDir('dest');
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'korean' });
+  const { errors, log } = await executor.executePlan(plan, dest, 'copy');
+  assert.deepEqual(errors, []);
+  assert.equal(log.length, 20);
+  assert.equal(new Set(log.map((l) => l.destName)).size, 20);
+  assert.equal(dest.listFiles().length, 20);
+});
+
+// ---- 코드 리뷰에서 나온 버그 재현 -----------------------------------------
+test('저장할 폴더가 가져올 폴더의 상위 폴더여도 제자리 파일을 복제하지 않는다', async () => {
+  const library = new FakeDir('사진').addFile('2026년/a.jpg', makeJpegWithExif('2026:10:01 10:00:00'));
+  const src = await library.getDirectoryHandle('2026년');
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'year', format: 'korean' });
+  for (const mode of ['copy', 'move']) {
+    const { stayed, log } = await executor.executePlan(plan, library, mode);
+    assert.equal(stayed, 1, mode);
+    assert.equal(log.length, 0, mode);
+    assert.deepEqual(library.listFiles(), ['2026년/a.jpg'], mode);
+  }
+});
+
+test('숨김 파일과 숨김 폴더는 건너뛴다', async () => {
+  const src = new FakeDir('card')
+    .addFile('IMG_0001.JPG', makeJpegWithExif('2026:10:01 10:00:00'))
+    .addFile('._IMG_0001.JPG')
+    .addFile('.Trashes/501/old.jpg');
+  assert.deepEqual((await planner.scanPhotos(src)).map((p) => p.handle.name), ['IMG_0001.JPG']);
+});
+
+test('못 읽는 파일 하나 때문에 전체가 멈추지 않는다', async () => {
+  const src = new FakeDir('src').addFile('ok.jpg', makeJpegWithExif('2026:10:01 10:00:00')).addFile('cloud.jpg');
+  src.entries.get('cloud.jpg').getFile = async () => { const e = new Error('클라우드에만 있음'); e.name = 'NotReadableError'; throw e; };
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'korean' });
+  assert.equal(plan.find((p) => p.name === 'cloud.jpg').error, '클라우드에만 있음');
+  assert.deepEqual(planner.summarize(plan), { EXIF: 1 });
+  const dest = new FakeDir('dest');
+  const { log, errors } = await executor.executePlan(plan, dest, 'copy');
+  assert.equal(log.length, 1);
+  assert.equal(errors.length, 1);
+  assert.deepEqual(dest.listFiles(), ['2026년/10월/ok.jpg']);
+});
+
+test('쓰다가 실패하면 빈 파일을 남기지 않는다', async () => {
+  const src = new FakeDir('src').addFile('a.jpg', makeJpegWithExif('2026:10:01 10:00:00'));
+  const dest = new FakeDir('dest');
+  const realGet = FakeDir.prototype.getFileHandle;
+  const broken = async function (name, opts) {
+    const h = await realGet.call(this, name, opts);
+    if (opts && opts.create) h.createWritable = async () => { throw new Error('디스크 가득 참'); };
+    return h;
+  };
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'korean' });
+  FakeDir.prototype.getFileHandle = broken;
+  try {
+    const { errors } = await executor.executePlan(plan, dest, 'copy');
+    assert.equal(errors.length, 1);
+  } finally {
+    FakeDir.prototype.getFileHandle = realGet;
+  }
+  assert.deepEqual(dest.listFiles(), []);
+});
+
+test('이동 중 원본을 못 지우면 복사로 기록해서 되돌리기가 복사본을 지운다', async () => {
+  const src = new FakeDir('src').addFile('a.jpg', makeJpegWithExif('2026:10:01 10:00:00'));
+  src.removeEntry = async () => { throw new Error('잠긴 파일'); };
+  const dest = new FakeDir('dest');
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), { layout: 'month', format: 'korean' });
+  const { log, errors } = await executor.executePlan(plan, dest, 'move');
+  assert.equal(errors[0].message, '원본을 지우지 못해서 복사만 했어요.');
+  assert.equal(log[0].mode, 'copy');
+  await executor.undo(log);
+  assert.deepEqual(dest.listFiles(), []);
+  assert.deepEqual(src.listFiles(), ['a.jpg']);
+});
+
+test('HEIC는 EXIF가 파일 뒤쪽에 있어도 찾는다', async () => {
+  const exif = makeJpegWithExif('2023:05:12 10:00:00').slice(4, -2); // "Exif\0\0" + TIFF 부분
+  const bytes = new Uint8Array(600 * 1024 + exif.length);
+  bytes.set(exif, 600 * 1024);
+  const date = await dateReader.getPhotoDate(new File([bytes], 'IMG_0001.HEIC', { lastModified: Date.now() }));
+  assert.deepEqual(date, { date: MAY_12, source: 'EXIF' });
+});

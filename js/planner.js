@@ -13,15 +13,16 @@ var PS = globalThis.PS || (globalThis.PS = {});
   // recursive: 하위 폴더도 읽을지
   // videos: 동영상도 포함할지
   // skipDir: 대상 폴더가 원본 폴더 안에 있을 때 다시 읽지 않도록 건너뜀
-  async function scanPhotos(dirHandle, options = {}, path = []) {
+  // 이름이 '.'으로 시작하는 숨김 파일과 폴더(Mac의 ._IMG_0001.JPG, .Trashes 등)는 건너뜁니다.
+  async function scanPhotos(dirHandle, options = {}, path = [], found = []) {
     const { recursive = true, videos = true, skipDir = null } = options;
-    const found = [];
     for await (const entry of dirHandle.values()) {
+      if (entry.name.startsWith('.')) continue;
       if (entry.kind === 'file') {
         if (isTarget(entry.name, videos)) found.push({ handle: entry, parent: dirHandle, path });
       } else if (recursive) {
         if (skipDir && await entry.isSameEntry(skipDir)) continue;
-        found.push(...await scanPhotos(entry, options, [...path, entry.name]));
+        await scanPhotos(entry, options, [...path, entry.name], found);
       }
     }
     return found;
@@ -33,22 +34,21 @@ var PS = globalThis.PS || (globalThis.PS = {});
   // options: { layout: 'year' | 'month' | 'day', format: 'korean' | 'number', inPlace }
   // inPlace: 원본과 대상이 같은 폴더일 때 true. 이미 맞는 자리에 있는 파일은 stay = true로 두고 건드리지 않습니다.
   async function buildPlan(photos, { layout, format, inPlace = false }, onProgress = () => {}) {
-    const plan = [];
-    for (let i = 0; i < photos.length; i++) {
-      const photo = photos[i];
-      const file = await photo.handle.getFile();
-      const { date, source } = await PS.dateReader.getPhotoDate(file);
-      const folders = PS.layout.folderFor(date, layout, format);
-      plan.push({
-        ...photo,
-        name: photo.handle.name,
-        date,
-        source,
-        folders,
-        stay: inPlace && samePath(photo.path, folders),
-      });
-      onProgress(i + 1, photos.length);
-    }
+    const plan = new Array(photos.length);
+    let done = 0;
+    await PS.runPool(photos, 8, async (photo, i) => {
+      const name = photo.handle.name;
+      try {
+        const file = await photo.handle.getFile();
+        const { date, source } = await PS.dateReader.getPhotoDate(file);
+        const folders = PS.layout.folderFor(date, layout, format);
+        plan[i] = { ...photo, name, date, source, folders, stay: inPlace && samePath(photo.path, folders) };
+      } catch (e) {
+        // 클라우드에만 있는 파일이나 도중에 지워진 파일 등. 이 파일만 빼고 계속합니다.
+        plan[i] = { ...photo, name, date: null, source: null, folders: [], error: e.message };
+      }
+      onProgress(++done, photos.length);
+    });
     return plan;
   }
 
@@ -58,7 +58,7 @@ var PS = globalThis.PS || (globalThis.PS = {});
     const order = [...PS.dateReader.READERS.map((r) => r.name), '날짜없음'];
     const counts = {};
     for (const key of order) {
-      const count = plan.filter((item) => (item.source || '날짜없음') === key).length;
+      const count = plan.filter((item) => !item.error && (item.source || '날짜없음') === key).length;
       if (count) counts[key] = count;
     }
     return counts;

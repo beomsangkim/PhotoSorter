@@ -9,11 +9,20 @@ PS.config = {
   // 나머지는 파일명이나 수정일로 날짜를 정합니다.
   videoExtensions: ['mp4', 'mov', 'm4v', '3gp', 'avi', 'mkv', 'mts', 'm2ts'],
 
-  // EXIF를 찾을 때 파일 앞부분을 얼마나 읽을지 (바이트)
-  exifScanBytes: 256 * 1024,
-
   // 미리보기 표에 보여줄 최대 줄 수 (많으면 화면이 느려짐)
   previewRowLimit: 500,
+};
+
+// items를 count개씩 동시에 처리합니다. 파일을 하나씩 기다리는 것보다 빠릅니다.
+PS.runPool = async function (items, count, task) {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      await task(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(count, items.length) }, worker));
 };
 
 if (typeof module === 'object') module.exports = PS.config;
