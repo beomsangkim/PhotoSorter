@@ -43,7 +43,15 @@ html = html.replace(/<script src="([^"]+)"><\/script>\n?/g, (_, src) => {
   scripts.push(minifyJs(read(src), src));
   return '';
 });
-const js = scripts.join('\n').replace(/<\/script/gi, '<\\/script');
+// esbuild가 설치되어 있으면(npm install) 변수 이름까지 줄여 더 가볍게 만듭니다. 없으면 위 방식만 씁니다.
+let joined = scripts.join('\n');
+try {
+  joined = require('esbuild').transformSync(joined, { minify: true, charset: 'utf8', target: 'chrome100' }).code.trim();
+} catch (e) {
+  if (e.code !== 'MODULE_NOT_FOUND') throw e;
+  console.log('esbuild가 없어서 기본 방식으로 줄입니다. 더 줄이려면: npm install');
+}
+const js = joined.replace(/<\/script/gi, '<\\/script');
 html = html.replace('</body>', `<script>\n${js}\n</script>\n</body>`);
 
 fs.mkdirSync(path.join(root, 'dist'), { recursive: true });

@@ -7,5 +7,8 @@
     "build": "node build.js",
     "test:ui": "node build.js && node tests/ui.e2e.js",
     "bench": "node build.js && node tests/perf.bench.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.24.0"
   }
 }
