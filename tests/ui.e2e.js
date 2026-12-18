@@ -40,7 +40,7 @@ const shotDir = process.argv[2];
   await page.waitForFunction(() => document.querySelector('#status').textContent.includes('미리보기 완료'));
   assert.equal(await page.locator('.row').count(), 6);
   assert.match(await page.textContent('#summary'), /사진 5장.*동영상 1개.*EXIF 3.*영상정보 1.*파일명 1.*수정일 1/);
-  if (shotDir) await page.screenshot({ path: path.join(shotDir, 'preview.png'), fullPage: true });
+  if (shotDir) { await page.waitForTimeout(300); await page.screenshot({ path: path.join(shotDir, 'preview.png'), fullPage: true }); }
 
   await page.click('#run');
   await page.waitForFunction(() => document.querySelector('#status').textContent.includes('완료!'));
