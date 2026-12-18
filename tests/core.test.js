@@ -1,0 +1,132 @@
+// 실행: node --test photo_sorter/tests/
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+require('../js/config.js');
+const dateReader = require('../js/dateReader.js');
+const layout = require('../js/layout.js');
+const planner = require('../js/planner.js');
+const executor = require('../js/executor.js');
+const { FakeDir, makeJpegWithExif } = require('./fakeFs.js');
+
+const MAY_12 = { year: 2023, month: 5, day: 12 };
+
+// ---- 날짜 읽기 ---------------------------------------------------------
+test('EXIF 촬영일을 읽는다 (리틀/빅 엔디언)', () => {
+  assert.deepEqual(dateReader.readExifDateFromBytes(makeJpegWithExif('2023:05:12 14:30:00', true)), MAY_12);
+  assert.deepEqual(dateReader.readExifDateFromBytes(makeJpegWithExif('2019:12:31 23:59:59', false)), { year: 2019, month: 12, day: 31 });
+});
+
+test('EXIF가 없거나 깨졌으면 null', () => {
+  assert.equal(dateReader.readExifDateFromBytes(new Uint8Array([0xff, 0xd8, 0xff, 0xd9])), null);
+  assert.equal(dateReader.readExifDateFromBytes(makeJpegWithExif('0000:00:00 00:00:00')), null);
+  const broken = makeJpegWithExif('2023:05:12 14:30:00').slice(0, 30);
+  assert.equal(dateReader.readExifDateFromBytes(broken), null);
+});
+
+test('파일명에서 날짜를 읽는다', () => {
+  const cases = {
+    'IMG_20230512_143000.jpg': MAY_12,
+    'KakaoTalk_20230512_143000123.jpg': MAY_12,
+    '20230512143000.jpg': MAY_12,
+    'Screenshot_2023-05-12-14-30-00.png': MAY_12,
+    '2023.5.12 여행.jpg': MAY_12,
+    'PXL_20230512_053000000.jpg': MAY_12,
+  };
+  for (const [name, expected] of Object.entries(cases)) {
+    assert.deepEqual(dateReader.readFilenameDate(name), expected, name);
+  }
+});
+
+test('날짜가 아닌 숫자는 무시한다', () => {
+  for (const name of ['IMG_1234.jpg', 'photo.jpg', '20231345.jpg', 'DSC_202305129999.jpg', '2023-02-30.jpg']) {
+    assert.equal(dateReader.readFilenameDate(name), null, name);
+  }
+});
+
+test('EXIF → 파일명 → 수정일 순서로 시도한다', async () => {
+  const mtime = new Date(2020, 0, 2).getTime();
+  const exif = new File([makeJpegWithExif('2023:05:12 14:30:00')], 'IMG_20210101.jpg', { lastModified: mtime });
+  const byName = new File([new Uint8Array(4)], 'IMG_20210101.jpg', { lastModified: mtime });
+  const byTime = new File([new Uint8Array(4)], 'photo.jpg', { lastModified: mtime });
+
+  assert.deepEqual(await dateReader.getPhotoDate(exif), { date: MAY_12, source: 'EXIF' });
+  assert.deepEqual(await dateReader.getPhotoDate(byName), { date: { year: 2021, month: 1, day: 1 }, source: '파일명' });
+  assert.deepEqual(await dateReader.getPhotoDate(byTime), { date: { year: 2020, month: 1, day: 2 }, source: '수정일' });
+});
+
+// ---- 분류 규칙 ---------------------------------------------------------
+test('분류 규칙별 폴더 경로', () => {
+  assert.deepEqual(layout.folderFor(MAY_12, 'year'), ['2023']);
+  assert.deepEqual(layout.folderFor(MAY_12, 'month'), ['2023', '05']);
+  assert.deepEqual(layout.folderFor(MAY_12, 'day'), ['2023', '05', '12']);
+  assert.deepEqual(layout.folderFor(null, 'month'), [layout.UNKNOWN_FOLDER]);
+});
+
+// ---- 계획 + 실행 -------------------------------------------------------
+function sampleSource() {
+  return new FakeDir('src')
+    .addFile('a.jpg', makeJpegWithExif('2023:05:12 10:00:00'))
+    .addFile('sub/IMG_20221225_090000.JPG')
+    .addFile('sub/notes.txt')
+    .addFile('b.png', new Uint8Array(4), new Date(2021, 6, 4).getTime());
+}
+
+test('사진만 찾고 하위 폴더 옵션을 따른다', async () => {
+  const src = sampleSource();
+  assert.equal((await planner.scanPhotos(src)).length, 3);
+  assert.equal((await planner.scanPhotos(src, { recursive: false })).length, 2);
+});
+
+test('원본 안에 있는 대상 폴더는 다시 읽지 않는다', async () => {
+  const src = sampleSource();
+  const dest = await src.getDirectoryHandle('sorted', { create: true });
+  dest.addFile('2020/old.jpg');
+  assert.equal((await planner.scanPhotos(src, { skipDir: dest })).length, 3);
+});
+
+test('복사: 원본은 남고 년/월 폴더에 들어간다', async () => {
+  const src = sampleSource();
+  const dest = new FakeDir('dest');
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), 'month');
+  assert.deepEqual(planner.summarize(plan), { EXIF: 1, 파일명: 1, 수정일: 1 });
+
+  const { errors } = await executor.executePlan(plan, dest, 'copy');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(dest.listFiles(), ['2021/07/b.png', '2022/12/IMG_20221225_090000.JPG', '2023/05/a.jpg']);
+  assert.equal(src.listFiles().length, 4);
+});
+
+test('이동: 원본에서 사라진다', async () => {
+  const src = sampleSource();
+  const dest = new FakeDir('dest');
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), 'year');
+  await executor.executePlan(plan, dest, 'move');
+  assert.deepEqual(dest.listFiles(), ['2021/b.png', '2022/IMG_20221225_090000.JPG', '2023/a.jpg']);
+  assert.deepEqual(src.listFiles(), ['sub/notes.txt']);
+});
+
+test('이름이 겹치면 덮어쓰지 않고 (1), (2)를 붙인다', async () => {
+  const dest = new FakeDir('dest').addFile('2023/05/a.jpg', new Uint8Array([9]));
+  const src = new FakeDir('src')
+    .addFile('a.jpg', makeJpegWithExif('2023:05:12 10:00:00'))
+    .addFile('x/a.jpg', makeJpegWithExif('2023:05:20 10:00:00'));
+  const plan = await planner.buildPlan(await planner.scanPhotos(src), 'month');
+  await executor.executePlan(plan, dest, 'copy');
+  assert.deepEqual(dest.listFiles(), ['2023/05/a (1).jpg', '2023/05/a (2).jpg', '2023/05/a.jpg']);
+  assert.deepEqual([...(await dest.getDirectoryHandle('2023').then(d => d.getDirectoryHandle('05')).then(d => d.getFileHandle('a.jpg'))).bytes], [9]);
+});
+
+test('되돌리기: 복사는 지우고, 이동은 원래 자리로 돌린다', async () => {
+  for (const mode of ['copy', 'move']) {
+    const src = sampleSource();
+    const before = src.listFiles();
+    const dest = new FakeDir('dest');
+    const plan = await planner.buildPlan(await planner.scanPhotos(src), 'day');
+    const { log } = await executor.executePlan(plan, dest, mode);
+    const { errors } = await executor.undo(log);
+    assert.deepEqual(errors, [], mode);
+    assert.deepEqual(src.listFiles(), before, mode);
+    assert.deepEqual(dest.listFiles(), [], mode);
+  }
+});

@@ -1,0 +1,10 @@
+{
+  "name": "photo-sorter",
+  "private": true,
+  "description": "사진을 촬영 날짜별 폴더로 정리하는 단일 HTML 도구",
+  "scripts": {
+    "test": "node --test tests/core.test.js",
+    "build": "node build.js",
+    "test:ui": "node build.js && node tests/ui.e2e.js"
+  }
+}

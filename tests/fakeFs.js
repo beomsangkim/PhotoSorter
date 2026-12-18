@@ -1,0 +1,126 @@
+// 메모리 안에서 동작하는 가짜 폴더/파일 핸들 (File System Access API 흉내).
+// Node 테스트와 브라우저 UI 테스트에서 진짜 디스크 대신 사용합니다.
+(function () {
+  function fsError(name, message) {
+    const e = new Error(message);
+    e.name = name;
+    return e;
+  }
+
+  class FakeFile {
+    constructor(name, bytes, lastModified = Date.now()) {
+      this.kind = 'file';
+      this.name = name;
+      this.bytes = bytes;
+      this.lastModified = lastModified;
+    }
+    async getFile() {
+      return new File([this.bytes], this.name, { lastModified: this.lastModified });
+    }
+    async createWritable() {
+      const chunks = [];
+      return {
+        write: async (data) => { chunks.push(new Uint8Array(await new Blob([data]).arrayBuffer())); },
+        close: async () => {
+          this.bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
+          this.lastModified = Date.now();
+        },
+      };
+    }
+    async isSameEntry(other) { return other === this; }
+  }
+
+  class FakeDir {
+    constructor(name = 'root') {
+      this.kind = 'directory';
+      this.name = name;
+      this.entries = new Map();
+    }
+    async *values() { yield* [...this.entries.values()]; }
+    async getDirectoryHandle(name, { create = false } = {}) {
+      const e = this.entries.get(name);
+      if (e) {
+        if (e.kind !== 'directory') throw fsError('TypeMismatchError', name);
+        return e;
+      }
+      if (!create) throw fsError('NotFoundError', name);
+      const dir = new FakeDir(name);
+      this.entries.set(name, dir);
+      return dir;
+    }
+    async getFileHandle(name, { create = false } = {}) {
+      const e = this.entries.get(name);
+      if (e) {
+        if (e.kind !== 'file') throw fsError('TypeMismatchError', name);
+        return e;
+      }
+      if (!create) throw fsError('NotFoundError', name);
+      const file = new FakeFile(name, new Uint8Array(0));
+      this.entries.set(name, file);
+      return file;
+    }
+    async removeEntry(name) {
+      if (!this.entries.delete(name)) throw fsError('NotFoundError', name);
+    }
+    async isSameEntry(other) { return other === this; }
+    async queryPermission() { return 'granted'; }
+    async requestPermission() { return 'granted'; }
+
+    // 테스트 편의 함수 -------------------------------------------------
+    addFile(path, bytes = new Uint8Array([1, 2, 3]), lastModified) {
+      const parts = path.split('/');
+      let dir = this;
+      for (const p of parts.slice(0, -1)) {
+        if (!dir.entries.has(p)) dir.entries.set(p, new FakeDir(p));
+        dir = dir.entries.get(p);
+      }
+      const name = parts[parts.length - 1];
+      dir.entries.set(name, new FakeFile(name, bytes, lastModified));
+      return this;
+    }
+    // 모든 파일 경로 목록 (정렬됨). 예) ['2023/05/a.jpg']
+    listFiles(prefix = '') {
+      const out = [];
+      for (const e of this.entries.values()) {
+        const p = prefix + e.name;
+        if (e.kind === 'file') out.push(p);
+        else out.push(...e.listFiles(p + '/'));
+      }
+      return out.sort();
+    }
+  }
+
+  // 테스트용 JPEG: EXIF DateTimeOriginal에 dateString("2023:05:12 14:30:00")을 넣습니다.
+  function makeJpegWithExif(dateString, littleEndian = true) {
+    const str = dateString + '\0'; // 20바이트
+    const tiff = new ArrayBuffer(8 + 18 + 18 + str.length);
+    const v = new DataView(tiff);
+    const le = littleEndian;
+    // TIFF 헤더
+    v.setUint16(0, le ? 0x4949 : 0x4d4d);
+    v.setUint16(2, 42, le);
+    v.setUint32(4, 8, le);
+    // IFD0: 항목 1개 (ExifIFD 포인터)
+    v.setUint16(8, 1, le);
+    v.setUint16(10, 0x8769, le); v.setUint16(12, 4, le); v.setUint32(14, 1, le); v.setUint32(18, 26, le);
+    v.setUint32(22, 0, le);
+    // Exif IFD: 항목 1개 (DateTimeOriginal)
+    v.setUint16(26, 1, le);
+    v.setUint16(28, 0x9003, le); v.setUint16(30, 2, le); v.setUint32(32, str.length, le); v.setUint32(36, 44, le);
+    v.setUint32(40, 0, le);
+    for (let i = 0; i < str.length; i++) v.setUint8(44 + i, str.charCodeAt(i));
+
+    const exifHeader = [0x45, 0x78, 0x69, 0x66, 0, 0];
+    const segLen = 2 + exifHeader.length + tiff.byteLength;
+    return new Uint8Array([
+      0xff, 0xd8,                                   // SOI
+      0xff, 0xe1, segLen >> 8, segLen & 0xff,       // APP1
+      ...exifHeader, ...new Uint8Array(tiff),
+      0xff, 0xd9,                                   // EOI
+    ]);
+  }
+
+  const api = { FakeDir, FakeFile, makeJpegWithExif };
+  if (typeof module === 'object') module.exports = api;
+  else globalThis.FakeFs = api;
+})();

@@ -1,0 +1,762 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>사진 자동 분류기</title>
+  <style>
+:root {
+  --bg: #f4f5f7;
+  --card: #ffffff;
+  --text: #1f2328;
+  --muted: #6b7280;
+  --line: #e5e7eb;
+  --accent: #2563eb;
+  --warn: #b45309;
+  --error: #b91c1c;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 32px 16px;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+}
+
+.card {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 28px;
+  background: var(--card);
+  border-radius: 14px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.08);
+}
+
+h1 { margin: 0 0 20px; font-size: 22px; }
+
+.notice {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #fef2f2;
+  color: var(--error);
+}
+
+.folders, .options {
+  display: grid;
+  grid-template-columns: 80px 1fr;
+  gap: 10px 12px;
+  align-items: center;
+  margin-bottom: 18px;
+}
+.folders > label, .options > label { color: var(--muted); font-size: 14px; }
+
+.picker { display: flex; gap: 8px; }
+.path {
+  flex: 1;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fafafa;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.path.empty { color: var(--muted); }
+
+.choices { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.choices label { cursor: pointer; }
+.choices small { color: var(--muted); }
+
+button {
+  padding: 7px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { background: #f3f4f6; }
+button:disabled { opacity: 0.45; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary:hover:not(:disabled) { background: #1d4ed8; }
+
+.actions { display: flex; justify-content: center; gap: 10px; margin: 8px 0 16px; }
+.actions.right { justify-content: flex-end; margin: 16px 0 0; }
+
+.progress { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+#bar { width: 0; height: 100%; background: var(--accent); transition: width 0.15s; }
+
+.status { margin: 8px 0 12px; color: var(--muted); font-size: 14px; text-align: center; }
+
+.summary { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.chip { padding: 2px 10px; border-radius: 999px; background: #eef2ff; font-size: 13px; }
+.chip.warn { background: #fffbeb; color: var(--warn); }
+
+.results {
+  max-height: 320px;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr 56px;
+  gap: 8px;
+  padding: 5px 2px;
+  border-bottom: 1px solid var(--line);
+}
+.row span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.row .arrow, .row .source { color: var(--muted); }
+.row.warn .source { color: var(--warn); }
+.row.error { color: var(--error); }
+.more { padding: 6px 2px; color: var(--muted); }
+</style>
+</head>
+<body>
+  <main class="card">
+    <h1>📷 사진 자동 분류기</h1>
+
+    <p id="unsupported" class="notice" hidden>
+      이 브라우저는 폴더 접근을 지원하지 않습니다. <b>Chrome</b> 또는 <b>Edge</b>로 열어주세요.
+    </p>
+
+    <section class="folders">
+      <label>원본 폴더</label>
+      <div class="picker"><span id="srcName" class="path empty">선택 안 함</span><button id="pickSrc">찾기</button></div>
+      <label>대상 폴더</label>
+      <div class="picker"><span id="destName" class="path empty">선택 안 함</span><button id="pickDest">찾기</button></div>
+    </section>
+
+    <section class="options">
+      <label>분류 단위</label>
+      <div id="layoutOptions" class="choices"></div>
+      <label>방식</label>
+      <div class="choices">
+        <label><input type="radio" name="mode" value="copy" checked> 복사 <small>(원본 유지)</small></label>
+        <label><input type="radio" name="mode" value="move"> 이동</label>
+      </div>
+      <label>범위</label>
+      <div class="choices">
+        <label><input type="checkbox" id="recursive" checked> 하위 폴더 포함</label>
+      </div>
+    </section>
+
+    <div class="actions">
+      <button id="preview" disabled>미리보기</button>
+      <button id="run" class="primary" disabled>정리 시작</button>
+    </div>
+
+    <div class="progress"><div id="bar"></div></div>
+    <p id="status" class="status">원본 폴더와 대상 폴더를 골라주세요.</p>
+
+    <div id="summary" class="summary"></div>
+    <div id="results" class="results"></div>
+
+    <div class="actions right">
+      <button id="undo" disabled>마지막 작업 취소</button>
+    </div>
+  </main>
+
+  <!-- 순서 중요: config → 로직 → 화면 -->
+  <script>
+// 설정값. 지원 확장자나 읽기 범위를 바꿀 때는 이 파일만 고치면 됩니다.
+var PS = globalThis.PS || (globalThis.PS = {});
+
+PS.config = {
+  // 분류 대상 확장자 (소문자, 점 없이)
+  photoExtensions: ['jpg', 'jpeg', 'png', 'heic', 'heif', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'dng'],
+
+  // EXIF를 찾을 때 파일 앞부분을 얼마나 읽을지 (바이트)
+  exifScanBytes: 256 * 1024,
+
+  // 미리보기 표에 보여줄 최대 줄 수 (많으면 화면이 느려짐)
+  previewRowLimit: 500,
+};
+
+if (typeof module === 'object') module.exports = PS.config;
+</script>
+  <script>
+// 사진의 촬영 날짜를 알아냅니다.
+// 날짜는 시간대 문제를 피하려고 Date 대신 { year, month, day } 객체로 다룹니다.
+//
+// 새로운 날짜 읽기 방법을 추가하려면 아래 READERS 배열에
+// { name, read: async (file) => 날짜 또는 null } 을 하나 더 넣으면 됩니다.
+// 배열 앞에 있는 방법부터 차례로 시도합니다.
+var PS = globalThis.PS || (globalThis.PS = {});
+
+(function () {
+  function makeDate(year, month, day) {
+    year = Number(year); month = Number(month); day = Number(day);
+    if (year < 1900 || year > 2100) return null;
+    // 2023-02-30 같은 없는 날짜를 걸러냅니다.
+    const check = new Date(year, month - 1, day);
+    if (check.getFullYear() !== year || check.getMonth() !== month - 1 || check.getDate() !== day) return null;
+    return { year, month, day };
+  }
+
+  // ---- 1. EXIF ---------------------------------------------------------
+  // JPEG, HEIC 등에 들어 있는 "Exif\0\0" 블록을 찾아 TIFF 구조를 읽습니다.
+  const TAG_DATETIME = 0x0132;          // IFD0: 파일 수정 날짜
+  const TAG_EXIF_IFD = 0x8769;          // IFD0: Exif IFD 위치
+  const TAG_DATETIME_ORIGINAL = 0x9003; // Exif IFD: 촬영 날짜
+  const TAG_DATETIME_DIGITIZED = 0x9004;
+
+  function findExifHeader(bytes) {
+    // "Exif\0\0" 다음에 "II*\0" 또는 "MM\0*" 가 오는 위치를 찾습니다.
+    for (let i = 0; i + 10 < bytes.length; i++) {
+      if (bytes[i] === 0x45 && bytes[i + 1] === 0x78 && bytes[i + 2] === 0x69 && bytes[i + 3] === 0x66 &&
+          bytes[i + 4] === 0 && bytes[i + 5] === 0) {
+        const t = i + 6;
+        const le = bytes[t] === 0x49 && bytes[t + 1] === 0x49 && bytes[t + 2] === 0x2a && bytes[t + 3] === 0;
+        const be = bytes[t] === 0x4d && bytes[t + 1] === 0x4d && bytes[t + 2] === 0 && bytes[t + 3] === 0x2a;
+        if (le || be) return t;
+      }
+    }
+    // DNG/TIFF 파일은 파일 자체가 TIFF 구조입니다.
+    if ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a) ||
+        (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[3] === 0x2a)) return 0;
+    return -1;
+  }
+
+  function readIfd(view, tiff, offset, little) {
+    const tags = {};
+    if (offset + 2 > view.byteLength) return tags;
+    const count = view.getUint16(offset, little);
+    for (let n = 0; n < count; n++) {
+      const e = offset + 2 + n * 12;
+      if (e + 12 > view.byteLength) break;
+      tags[view.getUint16(e, little)] = {
+        type: view.getUint16(e + 2, little),
+        count: view.getUint32(e + 4, little),
+        valueOffset: e + 8,
+      };
+    }
+    return tags;
+  }
+
+  function readAscii(view, tiff, tag, little) {
+    if (!tag || tag.type !== 2) return null;
+    const start = tag.count <= 4 ? tag.valueOffset : tiff + view.getUint32(tag.valueOffset, little);
+    let s = '';
+    for (let i = 0; i < tag.count - 1 && start + i < view.byteLength; i++) {
+      s += String.fromCharCode(view.getUint8(start + i));
+    }
+    return s;
+  }
+
+  function parseExifDateString(s) {
+    // 형식: "2023:05:12 14:30:00"
+    const m = s && s.match(/^(\d{4})[:\-](\d{2})[:\-](\d{2})/);
+    return m ? makeDate(m[1], m[2], m[3]) : null;
+  }
+
+  function readExifDateFromBytes(bytes) {
+    const tiff = findExifHeader(bytes);
+    if (tiff < 0) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    try {
+      const little = bytes[tiff] === 0x49;
+      const ifd0 = readIfd(view, tiff, tiff + view.getUint32(tiff + 4, little), little);
+      const candidates = [];
+      if (ifd0[TAG_EXIF_IFD]) {
+        const exif = readIfd(view, tiff, tiff + view.getUint32(ifd0[TAG_EXIF_IFD].valueOffset, little), little);
+        candidates.push(exif[TAG_DATETIME_ORIGINAL], exif[TAG_DATETIME_DIGITIZED]);
+      }
+      candidates.push(ifd0[TAG_DATETIME]);
+      for (const tag of candidates) {
+        const date = parseExifDateString(readAscii(view, tiff, tag, little));
+        if (date) return date;
+      }
+    } catch (e) {
+      // 깨진 EXIF는 무시하고 다음 방법으로 넘어갑니다.
+    }
+    return null;
+  }
+
+  async function readExifDate(file) {
+    const buf = await file.slice(0, PS.config.exifScanBytes).arrayBuffer();
+    return readExifDateFromBytes(new Uint8Array(buf));
+  }
+
+  // ---- 2. 파일명 -------------------------------------------------------
+  // IMG_20230512_..., 2023-05-12 ..., KakaoTalk_20230512..., Screenshot_2023.05.12 등
+  const FILENAME_PATTERNS = [
+    // 구분자 있음: 2023-05-12, 2023_05_12, 2023.5.12
+    /(?<!\d)((?:19|20)\d{2})[-_.](\d{1,2})[-_.](\d{1,2})(?!\d)/g,
+    // 8자리: 20230512, 20230512_143000, 20230512143000(뒤에 시분초 6자리)
+    /(?<!\d)((?:19|20)\d{2})(\d{2})(\d{2})(?=\d{6}(?!\d)|(?!\d))/g,
+  ];
+
+  function readFilenameDate(name) {
+    for (const pattern of FILENAME_PATTERNS) {
+      for (const m of name.matchAll(pattern)) {
+        const date = makeDate(m[1], m[2], m[3]);
+        if (date) return date;
+      }
+    }
+    return null;
+  }
+
+  // ---- 3. 파일 수정 시간 -----------------------------------------------
+  function readModifiedDate(file) {
+    if (!file.lastModified) return null;
+    const d = new Date(file.lastModified);
+    return makeDate(d.getFullYear(), d.getMonth() + 1, d.getDate());
+  }
+
+  // ---- 읽는 순서 -------------------------------------------------------
+  const READERS = [
+    { name: 'EXIF', read: readExifDate },
+    { name: '파일명', read: async (file) => readFilenameDate(file.name) },
+    { name: '수정일', read: async (file) => readModifiedDate(file) },
+  ];
+
+  // 반환값: { date: {year, month, day} | null, source: 'EXIF' | '파일명' | '수정일' | null }
+  async function getPhotoDate(file) {
+    for (const reader of READERS) {
+      const date = await reader.read(file);
+      if (date) return { date, source: reader.name };
+    }
+    return { date: null, source: null };
+  }
+
+  PS.dateReader = { READERS, getPhotoDate, readExifDateFromBytes, readFilenameDate, readModifiedDate, makeDate };
+})();
+
+if (typeof module === 'object') module.exports = PS.dateReader;
+</script>
+  <script>
+// 분류 규칙: 날짜를 폴더 경로로 바꿉니다.
+// 새 규칙(예: "2023년 5월")을 추가하려면 LAYOUTS에 항목을 하나 더 넣으면
+// 화면의 선택지에도 자동으로 나타납니다.
+var PS = globalThis.PS || (globalThis.PS = {});
+
+(function () {
+  const pad = (n) => String(n).padStart(2, '0');
+
+  const LAYOUTS = {
+    year:  { label: '년도',     folders: (d) => [String(d.year)] },
+    month: { label: '년/월',    folders: (d) => [String(d.year), pad(d.month)] },
+    day:   { label: '년/월/일', folders: (d) => [String(d.year), pad(d.month), pad(d.day)] },
+  };
+
+  // 날짜를 알 수 없는 사진이 들어갈 폴더
+  const UNKNOWN_FOLDER = '날짜없음';
+
+  // 반환값: 폴더 이름 배열. 예) ['2023', '05']
+  function folderFor(date, layoutKey) {
+    if (!date) return [UNKNOWN_FOLDER];
+    const layout = LAYOUTS[layoutKey];
+    if (!layout) throw new Error('알 수 없는 분류 규칙: ' + layoutKey);
+    return layout.folders(date);
+  }
+
+  PS.layout = { LAYOUTS, UNKNOWN_FOLDER, folderFor };
+})();
+
+if (typeof module === 'object') module.exports = PS.layout;
+</script>
+  <script>
+// 계획 만들기: 원본 폴더를 훑어서 "어떤 파일을 어디로" 보낼지 정합니다.
+// 여기서는 파일을 절대 건드리지 않습니다. 실제 작업은 executor.js가 합니다.
+var PS = globalThis.PS || (globalThis.PS = {});
+
+(function () {
+  function isPhoto(name) {
+    const dot = name.lastIndexOf('.');
+    if (dot < 0) return false;
+    return PS.config.photoExtensions.includes(name.slice(dot + 1).toLowerCase());
+  }
+
+  // 원본 폴더 안의 사진을 모두 찾습니다.
+  // 반환값: [{ handle, parent, path: ['하위', '폴더'] }]
+  // skipDir: 대상 폴더가 원본 폴더 안에 있을 때 다시 읽지 않도록 건너뜀
+  async function scanPhotos(dirHandle, { recursive = true, skipDir = null } = {}, path = []) {
+    const found = [];
+    for await (const entry of dirHandle.values()) {
+      if (entry.kind === 'file') {
+        if (isPhoto(entry.name)) found.push({ handle: entry, parent: dirHandle, path });
+      } else if (recursive) {
+        if (skipDir && await entry.isSameEntry(skipDir)) continue;
+        found.push(...await scanPhotos(entry, { recursive, skipDir }, [...path, entry.name]));
+      }
+    }
+    return found;
+  }
+
+  // 계획 한 줄: { handle, parent, path, name, date, source, folders }
+  async function buildPlan(photos, layoutKey, onProgress = () => {}) {
+    const plan = [];
+    for (let i = 0; i < photos.length; i++) {
+      const photo = photos[i];
+      const file = await photo.handle.getFile();
+      const { date, source } = await PS.dateReader.getPhotoDate(file);
+      plan.push({
+        ...photo,
+        name: photo.handle.name,
+        date,
+        source,
+        folders: PS.layout.folderFor(date, layoutKey),
+      });
+      onProgress(i + 1, photos.length);
+    }
+    return plan;
+  }
+
+  // 날짜를 어떤 방법으로 알아냈는지 개수를 셉니다. 예) { EXIF: 900, 수정일: 12 }
+  function summarize(plan) {
+    const counts = {};
+    for (const item of plan) {
+      const key = item.source || '날짜없음';
+      counts[key] = (counts[key] || 0) + 1;
+    }
+    return counts;
+  }
+
+  PS.planner = { isPhoto, scanPhotos, buildPlan, summarize };
+})();
+
+if (typeof module === 'object') module.exports = PS.planner;
+</script>
+  <script>
+// 계획 실행: planner.js가 만든 계획대로 파일을 복사하거나 이동합니다.
+// 같은 이름의 파일이 이미 있으면 덮어쓰지 않고 "이름 (1).jpg"로 저장합니다.
+// 실행한 내용은 log에 남겨서 undo()로 되돌릴 수 있습니다.
+var PS = globalThis.PS || (globalThis.PS = {});
+
+(function () {
+  async function getSubDir(root, folders) {
+    let dir = root;
+    for (const name of folders) dir = await dir.getDirectoryHandle(name, { create: true });
+    return dir;
+  }
+
+  async function exists(dir, name) {
+    try {
+      await dir.getFileHandle(name);
+      return true;
+    } catch (e) {
+      if (e.name === 'NotFoundError') return false;
+      if (e.name === 'TypeMismatchError') return true; // 같은 이름의 폴더가 있음
+      throw e;
+    }
+  }
+
+  // "photo.jpg"가 있으면 "photo (1).jpg", "photo (2).jpg" ... 순서로 빈 이름을 찾습니다.
+  async function uniqueName(dir, name) {
+    if (!await exists(dir, name)) return name;
+    const dot = name.lastIndexOf('.');
+    const base = dot > 0 ? name.slice(0, dot) : name;
+    const ext = dot > 0 ? name.slice(dot) : '';
+    for (let n = 1; ; n++) {
+      const candidate = `${base} (${n})${ext}`;
+      if (!await exists(dir, candidate)) return candidate;
+    }
+  }
+
+  async function copyFile(fileHandle, destDir, destName) {
+    const file = await fileHandle.getFile();
+    const target = await destDir.getFileHandle(destName, { create: true });
+    const writable = await target.createWritable();
+    await writable.write(file);
+    await writable.close();
+    return target;
+  }
+
+  // 브라우저가 move()를 지원하면 그대로 옮깁니다(수정일 유지).
+  // 지원하지 않으면 복사한 뒤 원본을 지웁니다.
+  async function moveFile(fileHandle, srcDir, destDir, destName) {
+    if (typeof fileHandle.move === 'function') {
+      try {
+        await fileHandle.move(destDir, destName);
+        return;
+      } catch (e) {
+        // 다른 드라이브 간 이동 등으로 실패하면 복사 방식으로 진행
+      }
+    }
+    await copyFile(fileHandle, destDir, destName);
+    await srcDir.removeEntry(fileHandle.name);
+  }
+
+  // mode: 'copy' | 'move'
+  // 반환값: { log, errors }
+  async function executePlan(plan, destRoot, mode, onProgress = () => {}) {
+    const log = [];
+    const errors = [];
+    for (let i = 0; i < plan.length; i++) {
+      const item = plan[i];
+      try {
+        const destDir = await getSubDir(destRoot, item.folders);
+        const destName = await uniqueName(destDir, item.name);
+        if (mode === 'move') {
+          await moveFile(item.handle, item.parent, destDir, destName);
+        } else {
+          await copyFile(item.handle, destDir, destName);
+        }
+        log.push({ mode, srcDir: item.parent, srcName: item.name, destDir, destName });
+      } catch (e) {
+        errors.push({ name: item.name, message: e.message });
+      }
+      onProgress(i + 1, plan.length);
+    }
+    return { log, errors };
+  }
+
+  // 마지막 작업을 거꾸로 되돌립니다.
+  async function undo(log, onProgress = () => {}) {
+    const errors = [];
+    const items = [...log].reverse();
+    for (let i = 0; i < items.length; i++) {
+      const { mode, srcDir, srcName, destDir, destName } = items[i];
+      try {
+        if (mode === 'move') {
+          const handle = await destDir.getFileHandle(destName);
+          const backName = await uniqueName(srcDir, srcName);
+          await moveFile(handle, destDir, srcDir, backName);
+        } else {
+          await destDir.removeEntry(destName);
+        }
+      } catch (e) {
+        errors.push({ name: destName, message: e.message });
+      }
+      onProgress(i + 1, items.length);
+    }
+    return { errors };
+  }
+
+  PS.executor = { executePlan, undo, uniqueName };
+})();
+
+if (typeof module === 'object') module.exports = PS.executor;
+</script>
+  <script>
+// 화면과 로직을 연결합니다. 실제 분류 로직은 planner.js / executor.js에 있습니다.
+(function () {
+  const $ = (id) => document.getElementById(id);
+
+  const state = {
+    src: null,      // 원본 폴더 핸들
+    dest: null,     // 대상 폴더 핸들
+    plan: null,     // 미리보기로 만든 계획
+    planKey: null,  // 계획을 만들 때의 설정 (설정이 바뀌면 다시 만듦)
+    lastLog: null,  // 되돌리기용 기록
+    busy: false,
+  };
+
+  // ---- 설정 읽기 -------------------------------------------------------
+  const getLayout = () => document.querySelector('input[name="layout"]:checked').value;
+  const getMode = () => document.querySelector('input[name="mode"]:checked').value;
+  const getRecursive = () => $('recursive').checked;
+  const settingsKey = () => [getLayout(), getRecursive()].join('|');
+
+  // ---- 화면 갱신 -------------------------------------------------------
+  function setStatus(text, isError = false) {
+    $('status').textContent = text;
+    $('status').style.color = isError ? 'var(--error)' : '';
+  }
+
+  function setProgress(done, total) {
+    $('bar').style.width = total ? `${(done / total) * 100}%` : '0';
+  }
+
+  function refreshButtons() {
+    const ready = state.src && state.dest && !state.busy;
+    $('preview').disabled = !ready;
+    $('run').disabled = !ready;
+    $('pickSrc').disabled = state.busy;
+    $('pickDest').disabled = state.busy;
+    $('undo').disabled = state.busy || !state.lastLog || state.lastLog.length === 0;
+  }
+
+  function cell(text, className) {
+    const span = document.createElement('span');
+    span.textContent = text;
+    if (className) span.className = className;
+    return span;
+  }
+
+  function showPlan(plan) {
+    const summary = $('summary');
+    summary.replaceChildren();
+    const chip = (text, warn) => {
+      const c = cell(text, 'chip' + (warn ? ' warn' : ''));
+      summary.append(c);
+    };
+    chip(`사진 ${plan.length.toLocaleString()}장`);
+    for (const [source, count] of Object.entries(PS.planner.summarize(plan))) {
+      chip(`${source} ${count.toLocaleString()}`, source !== 'EXIF');
+    }
+
+    const results = $('results');
+    results.replaceChildren();
+    const limit = PS.config.previewRowLimit;
+    for (const item of plan.slice(0, limit)) {
+      const row = document.createElement('div');
+      row.className = 'row' + (item.source === 'EXIF' ? '' : ' warn');
+      row.append(
+        cell([...item.path, item.name].join('/')),
+        cell('→', 'arrow'),
+        cell(item.folders.join('/') + '/'),
+        cell(item.source || '날짜없음', 'source'),
+      );
+      results.append(row);
+    }
+    if (plan.length > limit) {
+      results.append(cell(`… 외 ${(plan.length - limit).toLocaleString()}장`, 'more'));
+    }
+  }
+
+  function showErrors(errors) {
+    for (const e of errors) {
+      const row = document.createElement('div');
+      row.className = 'row error';
+      row.append(cell(e.name), cell('✕', 'arrow'), cell(e.message), cell('실패', 'source'));
+      $('results').prepend(row);
+    }
+  }
+
+  // ---- 폴더 선택 -------------------------------------------------------
+  async function pickFolder(which) {
+    try {
+      const handle = await window.showDirectoryPicker({ id: which, mode: which === 'dest' ? 'readwrite' : 'read' });
+      state[which] = handle;
+      const label = $(which + 'Name');
+      label.textContent = handle.name;
+      label.classList.remove('empty');
+      invalidatePlan();
+      if (state.src && state.dest) setStatus('미리보기로 확인하거나 바로 정리를 시작하세요.');
+    } catch (e) {
+      if (e.name !== 'AbortError') setStatus('폴더를 열 수 없습니다: ' + e.message, true);
+    }
+  }
+
+  function invalidatePlan() {
+    state.plan = null;
+    state.planKey = null;
+    refreshButtons();
+  }
+
+  async function ensurePermission(handle, mode) {
+    if (await handle.queryPermission({ mode }) === 'granted') return true;
+    return (await handle.requestPermission({ mode })) === 'granted';
+  }
+
+  // ---- 작업 ------------------------------------------------------------
+  async function makePlan() {
+    setStatus('사진을 찾는 중…');
+    setProgress(0, 0);
+    const photos = await PS.planner.scanPhotos(state.src, { recursive: getRecursive(), skipDir: state.dest });
+    if (photos.length === 0) {
+      setStatus('원본 폴더에 사진이 없습니다.', true);
+      return null;
+    }
+    const plan = await PS.planner.buildPlan(photos, getLayout(), (done, total) => {
+      setProgress(done, total);
+      setStatus(`날짜 읽는 중… ${done.toLocaleString()} / ${total.toLocaleString()}`);
+    });
+    state.plan = plan;
+    state.planKey = settingsKey();
+    showPlan(plan);
+    return plan;
+  }
+
+  async function runTask(task) {
+    state.busy = true;
+    refreshButtons();
+    try {
+      await task();
+    } catch (e) {
+      setStatus('오류: ' + e.message, true);
+    } finally {
+      state.busy = false;
+      refreshButtons();
+    }
+  }
+
+  function onPreview() {
+    runTask(async () => {
+      const plan = await makePlan();
+      if (plan) setStatus(`미리보기 완료. 아래 내용대로 정리합니다. (아직 파일은 바뀌지 않았습니다)`);
+    });
+  }
+
+  function onRun() {
+    runTask(async () => {
+      const mode = getMode();
+      if (!await ensurePermission(state.dest, 'readwrite')) return setStatus('대상 폴더에 쓰기 권한이 필요합니다.', true);
+      if (mode === 'move' && !await ensurePermission(state.src, 'readwrite')) {
+        return setStatus('이동하려면 원본 폴더에 쓰기 권한이 필요합니다.', true);
+      }
+
+      const plan = state.plan && state.planKey === settingsKey() ? state.plan : await makePlan();
+      if (!plan) return;
+
+      const verb = mode === 'move' ? '이동' : '복사';
+      const { log, errors } = await PS.executor.executePlan(plan, state.dest, mode, (done, total) => {
+        setProgress(done, total);
+        setStatus(`${verb} 중… ${done.toLocaleString()} / ${total.toLocaleString()}`);
+      });
+      state.lastLog = log;
+      invalidatePlan(); // 파일이 바뀌었으니 다음 작업 때 다시 읽음
+      showErrors(errors);
+      const failText = errors.length ? `, 실패 ${errors.length}장 (위 목록 참고)` : '';
+      setStatus(`완료! ${log.length.toLocaleString()}장 ${verb}${failText}`, errors.length > 0);
+    });
+  }
+
+  function onUndo() {
+    const count = state.lastLog.length;
+    if (!confirm(`마지막 작업(${count.toLocaleString()}장)을 되돌릴까요?`)) return;
+    runTask(async () => {
+      const { errors } = await PS.executor.undo(state.lastLog, (done, total) => {
+        setProgress(done, total);
+        setStatus(`되돌리는 중… ${done.toLocaleString()} / ${total.toLocaleString()}`);
+      });
+      state.lastLog = null;
+      $('summary').replaceChildren();
+      $('results').replaceChildren();
+      showErrors(errors);
+      setStatus(errors.length ? `되돌리기 완료, 실패 ${errors.length}장` : '되돌리기 완료', errors.length > 0);
+    });
+  }
+
+  // ---- 시작 ------------------------------------------------------------
+  function buildLayoutOptions() {
+    const box = $('layoutOptions');
+    for (const [key, { label }] of Object.entries(PS.layout.LAYOUTS)) {
+      const wrap = document.createElement('label');
+      const input = document.createElement('input');
+      Object.assign(input, { type: 'radio', name: 'layout', value: key, checked: key === 'month' });
+      wrap.append(input, ' ' + label);
+      box.append(wrap);
+    }
+  }
+
+  function init() {
+    buildLayoutOptions();
+    if (typeof window.showDirectoryPicker !== 'function') {
+      $('unsupported').hidden = false;
+      $('pickSrc').disabled = $('pickDest').disabled = true;
+      setStatus('');
+      return;
+    }
+    $('pickSrc').onclick = () => pickFolder('src');
+    $('pickDest').onclick = () => pickFolder('dest');
+    $('preview').onclick = onPreview;
+    $('run').onclick = onRun;
+    $('undo').onclick = onUndo;
+    document.querySelectorAll('.options input').forEach((el) => el.addEventListener('change', () => {
+      if (state.plan && state.planKey !== settingsKey()) setStatus('설정이 바뀌었습니다. 정리할 때 다시 계산합니다.');
+    }));
+    refreshButtons();
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
