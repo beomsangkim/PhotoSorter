@@ -1,6 +1,6 @@
 // index.html + style.css + js/*.js 를 하나의 HTML 파일로 합칩니다.
 // 배포 파일에서는 주석과 들여쓰기를 빼서 가볍게 만듭니다. 소스의 주석은 그대로 둡니다.
-// 실행: node photo_sorter/build.js  →  photo_sorter/dist/photo_sorter.html
+// 실행: node build.js  →  dist/photo_sorter.html
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');

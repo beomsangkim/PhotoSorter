@@ -1,4 +1,4 @@
-// 실행: node --test photo_sorter/tests/
+// 실행: node --test tests/core.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
 

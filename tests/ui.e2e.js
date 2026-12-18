@@ -1,6 +1,6 @@
 // 화면 테스트: 빌드된 단일 HTML을 file:// 로 열고, 폴더 선택 창 대신 가짜 폴더를 넣어
 // 미리보기 → 정리 → 되돌리기를 실제로 클릭해 봅니다.
-// 실행: node photo_sorter/build.js && node photo_sorter/tests/ui.e2e.js [스크린샷 폴더]
+// 실행: node build.js && node tests/ui.e2e.js [스크린샷 폴더]
 const path = require('path');
 const assert = require('assert/strict');
 const { chromium } = require('playwright');

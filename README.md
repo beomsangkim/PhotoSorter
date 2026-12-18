@@ -77,7 +77,7 @@
 ## 코드 구조
 
 ```
-photo_sorter/
+PhotoSorter/
 ├── index.html        화면 틀
 ├── style.css         디자인
 ├── js/
@@ -108,7 +108,7 @@ photo_sorter/
 개발할 때는 `index.html`을 바로 열어도 됩니다. 고친 뒤에는 단일 파일을 다시 만듭니다.
 
 ```bash
-cd photo_sorter
+cd PhotoSorter
 npm test          # 로직 테스트 (Node 18 이상, 설치할 것 없음)
 npm run build     # dist/photo_sorter.html 만들기
 npm run test:ui   # 화면 테스트 (Playwright 필요)
